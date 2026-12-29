@@ -4,6 +4,7 @@ import type { Terrain } from './terrain'
 
 export type HazardKind = 'poison' | 'trap'
 export type HazardContact = { kind: HazardKind; position: THREE.Vector3 }
+const templates = { poison: createPoison(), trap: createBearTrap() }
 type Hazard = { kind: HazardKind; root: THREE.Group; phase: number; used: boolean }
 
 /** The only discrete threats: toxic forage and a steel bear trap. Trench danger is terrain. */
@@ -12,11 +13,13 @@ export class HazardField {
   private hazards: Hazard[] = []
   private sequence = 0
 
-  get count(): number { return this.hazards.length }
+  get count(): number {
+    return this.hazards.length
+  }
 
   spawn(kind: HazardKind, point: THREE.Vector3, terrain: Terrain): boolean {
     if (!terrain.isSafeSurface(point.x, point.z)) return false
-    const root = kind === 'poison' ? createPoison() : createBearTrap()
+    const root = templates[kind].clone()
     root.position.set(point.x, terrain.heightAt(point.x, point.z), point.z)
     this.group.add(root)
     this.hazards.push({ kind, root, phase: this.sequence++ * 1.77, used: false })
@@ -52,11 +55,22 @@ export class HazardField {
       hazard.phase += dt
       if (hazard.kind === 'poison') {
         hazard.root.rotation.y = Math.sin(hazard.phase * 0.6) * 0.045
-        hazard.root.position.y = terrain.heightAt(hazard.root.position.x, hazard.root.position.z) + Math.sin(hazard.phase * 1.8) * 0.035
+        hazard.root.position.y =
+          terrain.heightAt(hazard.root.position.x, hazard.root.position.z) + Math.sin(hazard.phase * 1.8) * 0.035
       }
       keep.push(hazard)
     }
     this.hazards = keep
+  }
+
+  warning(bear: THREE.Vector3, forward: THREE.Vector3): HazardKind | null {
+    for (const hazard of this.hazards) {
+      const dx = hazard.root.position.x - bear.x,
+        dz = hazard.root.position.z - bear.z
+      const ahead = dx * forward.x + dz * forward.z
+      if (ahead > 0 && ahead < 13 && Math.abs(dx * forward.z - dz * forward.x) < 2.8) return hazard.kind
+    }
+    return null
   }
 
   reset(): void {

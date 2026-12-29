@@ -1,222 +1,271 @@
 import * as THREE from 'three'
 import type { FoodKind } from './config'
+import { contactShadow, detail, eye, leather, profile, type Rig } from './anatomy'
+import { createNaturalTexture } from './textures'
 
-const sphere = new THREE.SphereGeometry(1, 48, 32)
-const furTexture = typeof document === 'undefined' ? null : makeFurTexture()
-const furBump = furTexture?.clone()
-if (furBump) { furBump.colorSpace = THREE.NoColorSpace; furBump.needsUpdate = true }
-const hide = furMaterial('#b18a64', 0.98, 0.085)
-const darkFur = furMaterial('#795638', 0.99, 0.08)
-const paleFur = furMaterial('#c5a17b', 0.96, 0.075)
-const muzzleMat = new THREE.MeshStandardMaterial({ color: '#2d211c', roughness: 0.75 })
-const eyeMat = new THREE.MeshStandardMaterial({ color: '#130f0c', roughness: 0.3 })
-const hoofMat = new THREE.MeshStandardMaterial({ color: '#292621', roughness: 0.82 })
-const antlerMat = new THREE.MeshStandardMaterial({ color: '#9c815e', roughness: 0.88 })
-const salmonMat = new THREE.MeshPhysicalMaterial({ color: '#a54e45', roughness: 0.36, metalness: 0.03, clearcoat: 0.55 })
-const finMat = new THREE.MeshStandardMaterial({ color: '#b67f6f', roughness: 0.65 })
-const honeyMat = new THREE.MeshPhysicalMaterial({ color: '#dda83f', roughness: 0.21, clearcoat: 0.8 })
-const poisonMat = new THREE.MeshStandardMaterial({ color: '#7b3d60', roughness: 0.82 })
+export { createBear, type Rig as AnimalRig } from './anatomy'
+type Prey = Exclude<FoodKind, 'honey' | 'salmon'>
+const bone = new THREE.MeshStandardMaterial({ color: '#99714c', roughness: 0.9 })
+const cream = new THREE.MeshStandardMaterial({ color: '#eedfc4' })
+const poisonMat = new THREE.MeshStandardMaterial({ color: '#aa2842', roughness: 0.82 })
 const trapMat = new THREE.MeshStandardMaterial({ color: '#535b5a', metalness: 0.72, roughness: 0.34 })
+const prototypes = new Map<Prey, THREE.Group>()
 
-export type AnimalRig = { root: THREE.Group; body: THREE.Group; head: THREE.Group; legs: THREE.Group[]; tail?: THREE.Group }
-
-export function createBear(): AnimalRig {
-  const root = new THREE.Group()
-  const body = new THREE.Group()
-  const head = new THREE.Group()
-  root.add(body)
-  body.add(head)
-  ellipsoid(body, hide, [0, 1.05, 0.16], [0.76, 0.71, 1.13])
-  ellipsoid(body, darkFur, [0, 1.18, -0.48], [0.75, 0.66, 0.63])
-  ellipsoid(body, paleFur, [0, 1.18, 0.85], [0.2, 0.17, 0.23])
-  ellipsoid(head, hide, [0, 1.58, -0.7], [0.49, 0.45, 0.5])
-  ellipsoid(head, darkFur, [0, 1.41, -1.02], [0.36, 0.28, 0.43])
-  ellipsoid(head, paleFur, [0, 1.44, -1.2], [0.27, 0.18, 0.28])
-  ellipsoid(head, muzzleMat, [0, 1.48, -1.42], [0.16, 0.105, 0.11])
-  for (const side of [-1, 1]) {
-    ellipsoid(head, hide, [side * 0.34, 1.91, -0.74], [0.16, 0.17, 0.13])
-    ellipsoid(head, darkFur, [side * 0.34, 1.93, -0.79], [0.08, 0.085, 0.07])
-    ellipsoid(head, eyeMat, [side * 0.29, 1.68, -1.04], [0.052, 0.06, 0.034])
-    ellipsoid(body, darkFur, [side * 0.19, 0.42, -0.35], [0.33, 0.46, 0.36])
-  }
-  const legs: THREE.Group[] = []
-  for (const [x, z] of [[-0.5, -0.6], [0.5, -0.6], [-0.52, 0.68], [0.52, 0.68]]) {
-    const leg = new THREE.Group()
-    leg.position.set(x, 0.68, z)
-    ellipsoid(leg, hide, [0, -0.22, 0], [0.25, 0.43, 0.25])
-    ellipsoid(leg, darkFur, [0, -0.51, -0.03], [0.28, 0.16, 0.31])
-    for (let claw = -1; claw <= 1; claw += 1) {
-      const nail = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.13, 8), hoofMat)
-      nail.position.set(claw * 0.095, -0.51, -0.29)
-      nail.rotation.x = -Math.PI / 2
-      leg.add(nail)
-    }
-    body.add(leg)
-    legs.push(leg)
-  }
-  return { root, body, head, legs }
+/** Copy transforms per animal while sharing all mesh buffers and materials. */
+export function createPrey(kind: Prey): Rig {
+  if (!prototypes.has(kind)) prototypes.set(kind, buildPrey(kind))
+  const root = prototypes.get(kind)!.clone()
+  const part = (name: string) => root.getObjectByName(name) as THREE.Group
+  return { root, body: part('body'), head: part('head'), tail: part('tail'), legs: [0, 1, 2, 3].map((i) => part('leg' + i)) }
 }
 
-export function createPrey(kind: Extract<FoodKind, 'rabbit' | 'coyote' | 'fawn' | 'deer' | 'elk' | 'moose'>): AnimalRig {
+function buildPrey(kind: Prey): THREE.Group {
   const root = new THREE.Group()
-  const body = new THREE.Group()
-  const head = new THREE.Group()
-  root.add(body)
-  body.add(head)
-  const isRabbit = kind === 'rabbit'
-  const isCoyote = kind === 'coyote'
-  const isMoose = kind === 'moose'
-  const isElk = kind === 'elk'
-  const isFawn = kind === 'fawn'
-  const coat = furMaterial(isRabbit ? '#9f876e' : isCoyote ? '#82796d' : isMoose ? '#765a42' : isElk ? '#9b7555' : isFawn ? '#bd8c5d' : '#a47b58')
-  const underside = isFawn ? paleFur : darkFur
-  const scale = isRabbit ? 0.42 : isCoyote ? 0.72 : isFawn ? 0.58 : isMoose ? 1.32 : isElk ? 1.08 : 0.86
-  body.scale.setScalar(scale)
-  const tail = new THREE.Group()
-  body.add(tail)
-  if (isRabbit) {
-    ellipsoid(body, coat, [0, 0.7, 0.18], [0.48, 0.39, 0.68])
-    ellipsoid(body, underside, [0, 0.57, 0.17], [0.36, 0.2, 0.47])
-    ellipsoid(head, coat, [0, 0.96, -0.38], [0.36, 0.32, 0.4])
-    ellipsoid(head, paleFur, [0, 0.84, -0.68], [0.21, 0.15, 0.19])
-    ellipsoid(head, muzzleMat, [0, 0.86, -0.82], [0.075, 0.055, 0.06])
-    for (const side of [-1, 1]) {
-      ellipsoid(head, eyeMat, [side * 0.27, 1.02, -0.62], [0.045, 0.05, 0.04])
-      const ear = ellipsoid(head, coat, [side * 0.14, 1.42, -0.36], [0.085, 0.35, 0.095])
-      ear.rotation.z = -side * 0.12
-      ellipsoid(head, paleFur, [side * 0.14, 1.43, -0.29], [0.042, 0.26, 0.052])
-    }
-    tail.position.set(0, 0.69, 0.8)
-    ellipsoid(tail, paleFur, [0, 0, 0], [0.17, 0.16, 0.16])
-  } else if (isCoyote) {
-    ellipsoid(body, coat, [0, 0.93, 0.18], [0.46, 0.46, 0.99])
-    ellipsoid(body, darkFur, [0, 0.69, 0.2], [0.34, 0.19, 0.7])
-    ellipsoid(head, coat, [0, 1.3, -0.54], [0.24, 0.34, 0.42])
-    ellipsoid(head, coat, [0, 1.42, -0.86], [0.22, 0.23, 0.32])
-    ellipsoid(head, darkFur, [0, 1.32, -1.13], [0.13, 0.14, 0.34])
-    ellipsoid(head, muzzleMat, [0, 1.34, -1.4], [0.09, 0.07, 0.12])
-    for (const side of [-1, 1]) {
-      ellipsoid(head, eyeMat, [side * 0.17, 1.46, -1.04], [0.045, 0.05, 0.04])
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.105, 0.48, 12), coat)
-      ear.position.set(side * 0.17, 1.79, -0.63)
-      ear.rotation.z = -side * 0.2
-      ear.castShadow = true
-      head.add(ear)
-    }
-    tail.position.set(0, 0.73, 1.0)
-    const plume = ellipsoid(tail, coat, [0, 0, 0.22], [0.17, 0.17, 0.52])
-    plume.rotation.x = -0.2
-    ellipsoid(tail, darkFur, [0, 0.04, 0.63], [0.13, 0.13, 0.16])
+  function joint(parent: THREE.Group, name: string, x: number, y: number, z: number) {
+    const node = new THREE.Group()
+    node.name = name
+    node.position.set(x, y, z)
+    parent.add(node)
+    return node
+  }
+  const rabbit = kind === 'rabbit',
+    canine = kind === 'coyote',
+    moose = kind === 'moose'
+  const ungulate = !rabbit && !canine
+  const colors = { rabbit: '#9e8872', coyote: '#91765a', fawn: '#bd7843', deer: '#a16c44', elk: '#956945', moose: '#503727' }
+  const scale = { rabbit: 0.36, coyote: 0.7, fawn: 0.65, deer: 0.88, elk: 1.15, moose: 1.41 }[kind]
+  root.scale.setScalar(scale)
+  const coat = new THREE.MeshStandardMaterial({
+    color: colors[kind],
+    vertexColors: true,
+    roughness: 1,
+    bumpMap: createNaturalTexture('fur'),
+    bumpScale: 0.004,
+  })
+  const body = joint(root, 'body', 0, 0, 0)
+  const y = rabbit ? 0.54 : canine ? 0.91 : 1.14
+  const head = joint(body, 'head', 0, y + 0.09, -0.6)
+  const tail = joint(body, 'tail', 0, y + 0.11, 0.83)
+  contactShadow(root, 1.12, 2.26)
+  profile(body, coat, [
+    [-0.87, y, 0.02, 0.04],
+    [-0.69, y + 0.03, 0.22, 0.352],
+    [-0.46, y, 0.306, 0.426],
+    [0.02, y - 0.03, 0.325, canine ? 0.27 : 0.38],
+    [0.34, y, 0.272, 0.295],
+    [0.61, y + 0.02, 0.329, 0.38],
+    [0.84, y - 0.01, 0.22, 0.303],
+    [0.94, y - 0.04, 0.01, 0.01],
+  ])
+  if (ungulate) {
+    profile(head, coat, [
+      [-0.74, 0.54, 0.01, 0.01],
+      [-0.56, 0.56, 0.15, 0.211, 0.64],
+      [-0.39, 0.48, 0.178, 0.278, 0.66],
+      [-0.22, 0.24, 0.209, 0.354, 0.69],
+      [0, 0.041, 0.264, 0.327, 0.81],
+      [0.28, 0, 0.092, 0.14],
+    ])
+    profile(head, coat, [
+      [-1.098, 0.362, 0.018, 0.02],
+      [-1.02, 0.38, 0.112, 0.1],
+      [-0.876, 0.44, 0.103, 0.125],
+      [-0.69, 0.553, 0.156, 0.173],
+      [-0.52, 0.604, 0.178, 0.217],
+      [-0.34, 0.544, 0.09, 0.14],
+    ]).scale.x = moose ? 1.31 : 1
+    detail(head, leather, [0, 0.401, -1.056], [moose ? 0.149 : 0.093, 0.068, 0.063])
+    if (moose) detail(head, coat, [0, 0.04, -0.498], [0.075, 0.26, 0.094])
   } else {
-    ellipsoid(body, coat, [0, 1.04, 0.18], [isMoose ? 0.56 : 0.51, 0.5, isCoyote ? 0.8 : 0.95])
-    ellipsoid(body, underside, [0, 0.8, 0.19], [0.38, 0.27, 0.72])
-    const neckLength = isMoose ? 0.64 : 0.43
-    ellipsoid(head, coat, [0, 1.37, -0.57], [isMoose ? 0.32 : 0.25, 0.52, neckLength])
-    ellipsoid(head, coat, [0, 1.76, -0.91], [isMoose ? 0.3 : 0.23, 0.31, 0.39])
-    ellipsoid(head, underside, [0, 1.63, -1.2], [isMoose ? 0.23 : 0.17, 0.17, 0.3])
-    for (const side of [-1, 1]) ellipsoid(head, eyeMat, [side * 0.17, 1.8, -1.17], [0.055, 0.06, 0.045])
-    for (const side of [-1, 1]) {
-      ellipsoid(head, coat, [side * 0.25, 1.83, -0.93], [0.1, 0.08, 0.22])
-      if (isFawn) {
-        for (let spot = 0; spot < 7; spot += 1) {
-          ellipsoid(body, paleFur, [((spot % 3) - 1) * 0.19, 1.32 + Math.floor(spot / 3) * 0.12, 0.02 + (spot % 2) * 0.26], [0.035, 0.045, 0.045])
-        }
+    profile(head, coat, [
+      [-0.85, 0.189, 0.01, 0.025],
+      [-0.79, 0.19, 0.098, 0.085],
+      [-0.58, 0.251, 0.143, 0.142],
+      [-0.39, 0.32, 0.239, 0.24],
+      [-0.18, 0.206, 0.221, 0.302],
+      [0.11, 0.014, 0.24, 0.249],
+      [0.25, 0, 0.03, 0.05],
+    ]).scale.z = rabbit ? 0.76 : 1
+    detail(head, leather, [0, 0.217, rabbit ? -0.607 : -0.811], [0.064, 0.05, 0.047])
+  }
+  for (const side of [-1, 1]) {
+    const earY = ungulate ? 0.807 : rabbit ? 0.783 : 0.607
+    const earZ = ungulate ? -0.459 : -0.281
+    const ear = detail(head, coat, [side * (ungulate ? 0.216 : 0.132), earY, earZ], [0.074, rabbit ? 0.368 : 0.175, 0.064])
+    ear.rotation.z = -side * (ungulate ? 0.86 : 0.26)
+    ear.rotation.x = rabbit ? 0.32 : 0.12
+    const iris = ungulate
+      ? ([side * (moose ? 0.19 : 0.145), 0.61, -0.697] as const)
+      : ([side * 0.177, 0.347, rabbit ? -0.407 : -0.519] as const)
+    detail(head, eye, [...iris], [0.035, 0.033, 0.037])
+    if (ungulate && kind !== 'fawn') antler(head, side, kind)
+    if (kind === 'fawn')
+      for (let i = 0; i < 10; i++) {
+        const z = -0.51 + i * 0.123
+        detail(body, cream, [side * (0.283 - 0.014 * Math.sin(i)), y + 0.113 + (i % 2) * 0.069, z], [0.037, 0.028, 0.039])
       }
-    }
-    if (!isFawn) addAntlers(head, isMoose ? 1.15 : isElk ? 0.91 : 0.65, isMoose)
-    if (kind === 'moose') {
-      const dewlap = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.39, 12), darkFur)
-      dewlap.position.set(0, 1.2, -0.82)
-      head.add(dewlap)
-    }
   }
-  const legs: THREE.Group[] = []
-  const legLength = isRabbit ? 0.33 : isCoyote ? 0.72 : isMoose ? 0.69 : isElk ? 0.62 : 0.55
-  const legAnchors: Array<[number, number]> = isRabbit
-    ? [[-0.26, -0.32], [0.26, -0.32], [-0.3, 0.49], [0.3, 0.49]]
-    : [[-0.32, -0.53], [0.32, -0.53], [-0.32, 0.72], [0.32, 0.72]]
-  for (const [x, z] of legAnchors) {
-    const leg = new THREE.Group()
-    leg.position.set(x, isRabbit ? 0.58 : 0.72, z)
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(isRabbit ? 0.085 : 0.095, legLength * 0.56, 6, 10), coat)
-    upper.position.y = -legLength * 0.35
-    upper.castShadow = true
-    leg.add(upper)
-    if (isRabbit) ellipsoid(leg, coat, [0, -legLength * 0.67, -0.06], [0.12, 0.12, 0.2])
-    else ellipsoid(leg, hoofMat, [0, -legLength * 0.83, -0.04], [0.105, 0.09, 0.14])
-    body.add(leg)
-    legs.push(leg)
+  detail(
+    tail,
+    canine ? coat : cream,
+    [0, canine ? -0.197 : -0.039, canine ? 0.34 : 0.064],
+    [0.093, 0.109, canine ? 0.455 : 0.136],
+  ).rotation.x = canine ? 0.62 : -0.48
+  for (let i = 0; i < 4; i++) {
+    const back = i >= 2
+    const leg = joint(body, 'leg' + i, (i % 2 === 0 ? -1 : 1) * 0.176, y, back ? 0.586 : -0.508)
+    const thigh = profile(
+      leg,
+      coat,
+      [
+        [0.24, 0, 0.01, 0.03],
+        [0.08, 0, 0.134, 0.21],
+        [-0.18, back ? -0.08 : 0.035, 0.123, back ? 0.207 : 0.15],
+        [-0.375, back ? -0.09 : 0.05, 0.069, 0.091],
+        [-0.55, back ? 0.088 : 0, 0.047, 0.048],
+        [-0.63, back ? 0.127 : -0.012, 0.009, 0.014],
+      ],
+      true,
+      12,
+    )
+    thigh.scale.y = y
+    const hock = joint(leg, 'hock', 0, -0.535 * y, back ? 0.073 : 0.004)
+    const shank = profile(
+      hock,
+      coat,
+      [
+        [0.079, back ? -0.083 : 0, 0.018, 0.022],
+        [0, 0, 0.058, 0.071],
+        [-0.13, back ? 0.06 : 0.005, 0.044, 0.043],
+        [-0.31, 0.012, 0.039, 0.048],
+        [-0.42, -0.019, 0.055, 0.055],
+        [-0.456, -0.03, 0.01, 0.01],
+      ],
+      true,
+      10,
+    )
+    shank.scale.y = y
+    detail(hock, ungulate ? leather : coat, [0, -0.424 * y, -0.058], [0.064, 0.054, rabbit ? 0.166 : 0.093])
   }
-  return { root, body, head, legs, tail }
+  return root
 }
 
-function addAntlers(head: THREE.Group, spread: number, palmated: boolean): void {
-  for (const side of [-1, 1]) {
-    const base = new THREE.Group()
-    base.position.set(side * 0.2, 1.95, -0.89)
-    base.rotation.z = -side * 0.24
-    const main = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.08, spread * 0.85, 9), antlerMat)
-    main.position.set(side * spread * 0.31, spread * 0.42, 0)
-    main.rotation.z = -side * 0.27
-    main.castShadow = true
-    base.add(main)
-    const tines = palmated ? 5 : 4
-    for (let i = 0; i < tines; i += 1) {
-      const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.045, spread * (0.24 + (i % 2) * 0.1), 7), antlerMat)
-      tine.position.set(side * spread * (0.17 + i * 0.13), spread * (0.34 + (i % 2) * 0.12), 0)
-      tine.rotation.z = side * (0.12 + i * 0.09)
-      base.add(tine)
-    }
-    head.add(base)
+function antler(head: THREE.Group, side: number, kind: Prey): void {
+  const parent = new THREE.Group()
+  head.add(parent)
+  parent.position.set(side * 0.118, 0.732, -0.549)
+  parent.scale.setScalar(kind === 'deer' ? 0.71 : 1)
+  const branch = (points: number[][], radius: number) => {
+    const curve = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x * side, y, z)))
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 9, radius, 6), bone)
+    parent.add(mesh)
+  }
+  branch(
+    [
+      [0, 0, 0],
+      [0.11, 0.168, 0.08],
+      [0.287, 0.276, 0.18],
+      [0.372, 0.495, 0.34],
+      [0.409, 0.698, 0.51],
+    ],
+    0.028,
+  )
+  if (kind === 'moose') detail(parent, bone, [side * 0.345, 0.389, 0.229], [0.103, 0.264, 0.219]).rotation.z = -side * 0.53
+  for (let i = 0; i < 4; i++) {
+    const x = [0.11, 0.287, 0.33, 0.372][i],
+      y = [0.168, 0.276, 0.38, 0.495][i],
+      z = [0.08, 0.18, 0.26, 0.34][i]
+    branch(
+      [
+        [x, y, z],
+        [x + 0.026, y + 0.115, z - 0.094],
+        [x + 0.054, y + 0.217, z - 0.125],
+      ],
+      0.016,
+    )
   }
 }
 
-export function createSalmon(): THREE.Group {
+const fishSkin = new THREE.MeshStandardMaterial({ color: '#bf5949', roughness: 0.27, metalness: 0.18, vertexColors: true })
+const fin = new THREE.MeshStandardMaterial({ color: '#42493d', roughness: 0.54, side: THREE.DoubleSide })
+function finMesh(points: number[]): THREE.Mesh {
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+  geo.computeVertexNormals()
+  return new THREE.Mesh(geo, fin)
+}
+function buildSalmon(): THREE.Group {
   const fish = new THREE.Group()
-  ellipsoid(fish, salmonMat, [0, 0, 0], [0.28, 0.23, 0.76])
-  ellipsoid(fish, new THREE.MeshStandardMaterial({ color: '#d69d80', roughness: 0.55 }), [0, -0.1, 0.1], [0.25, 0.09, 0.5])
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.42, 14), finMat)
-  tail.position.z = 0.87
-  tail.rotation.x = -Math.PI / 2
-  tail.scale.set(1, 0.6, 0.62)
-  fish.add(tail)
-  const fin = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.25, 12), finMat)
-  fin.position.set(0, 0.2, 0.04)
-  fin.rotation.z = Math.PI
-  fish.add(fin)
+  const body = profile(fish, fishSkin, [
+    [-0.71, 0, 0.013, 0.014],
+    [-0.562, 0.025, 0.081, 0.076],
+    [-0.353, 0.015, 0.105, 0.138],
+    [-0.112, 0.039, 0.129, 0.217],
+    [0.199, 0.024, 0.102, 0.159],
+    [0.529, 0, 0.037, 0.046],
+    [0.6, 0, 0.01, 0.034],
+  ])
+  const colors = body.geometry.attributes.color,
+    positions = body.geometry.attributes.position
+  for (let i = 0; i < colors.count; i++) {
+    const y = positions.getY(i),
+      z = positions.getZ(i)
+    const c = y < -0.055 ? [1.42, 3.5, 3.8] : z < -0.36 || y > 0.151 ? [0.24, 0.87, 0.69] : [1.4, 1, 1]
+    colors.setXYZ(i, c[0], c[1], c[2])
+  }
+  const tail = finMesh([
+    0, 0.05, 0, 0, 0.176, 0.3, 0, 0, 0.211, 0, -0.05, 0, 0, 0, 0.211, 0, -0.176, 0.3, 0, 0.05, 0, 0, -0.05, 0, 0, 0, 0.211,
+  ])
+  tail.name = 'fin'
+  tail.position.z = 0.511
+  fish.add(tail, finMesh([0, 0.19, -0.16, 0, 0.31, 0.062, 0, 0.14, 0.127]))
   for (const side of [-1, 1]) {
-    ellipsoid(fish, eyeMat, [side * 0.19, 0.08, -0.42], [0.04, 0.042, 0.035])
-    const pectoral = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), finMat)
-    pectoral.position.set(side * 0.2, -0.04, -0.07)
-    pectoral.scale.set(0.4, 0.7, 1.5)
-    pectoral.rotation.x = side * 0.2
-    fish.add(pectoral)
+    detail(fish, eye, [side * 0.078, 0.047, -0.526], [0.019, 0.019, 0.019])
+    fish.add(finMesh([0.095 * side, 0, -0.29, 0.212 * side, -0.12, -0.073, 0.094 * side, -0.036, -0.12]))
   }
   return fish
 }
+const salmon = buildSalmon()
+export const createSalmon = () => salmon.clone()
 
-export function createHoney(): THREE.Group {
+function buildHoney(): THREE.Group {
   const group = new THREE.Group()
-  const hive = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 0.78, 18, 4), new THREE.MeshStandardMaterial({ color: '#6f482a', roughness: 0.92 }))
-  hive.position.y = 0.76
-  hive.castShadow = true
-  group.add(hive)
-  for (let row = 0; row < 3; row += 1) {
-    const comb = new THREE.Mesh(new THREE.TorusGeometry(0.31 - row * 0.015, 0.035, 10, 24), honeyMat)
-    comb.rotation.x = Math.PI / 2
-    comb.position.set(0, 0.47 + row * 0.12, -0.38)
-    group.add(comb)
-  }
-  const drip = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 10), honeyMat)
-  drip.position.set(0, 0.33, -0.41)
-  drip.scale.y = 1.4
-  group.add(drip)
+  const bark = new THREE.MeshStandardMaterial({ map: createNaturalTexture('bark'), roughness: 0.95 })
+  const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.335, 0.51, 1.04, 13), bark)
+  stump.position.y = 0.47
+  stump.castShadow = true
+  group.add(stump)
+  const comb = new THREE.CylinderGeometry(0.065, 0.063, 0.098, 6)
+  const wax = new THREE.MeshStandardMaterial({ color: '#ffb736', emissive: '#602809', roughness: 0.33 })
+  const honey = new THREE.MeshStandardMaterial({ color: '#ce680b', roughness: 0.18 })
+  const cells = new THREE.InstancedMesh(comb, wax, 61)
+  const temp = new THREE.Object3D()
+  let i = 0
+  for (let x = -4; x <= 4; x++)
+    for (let y = -4; y <= 4; y++) {
+      if (Math.abs(x + y) > 4) continue
+      temp.position.set((x + y / 2) * 0.118, 1.063 + y * 0.102, 0.01)
+      temp.rotation.x = Math.PI / 2
+      temp.updateMatrix()
+      cells.setMatrixAt(i, temp.matrix)
+      cells.setColorAt(i++, new THREE.Color((x * y) % 3 ? '#ffdc8f' : '#fff9cb'))
+    }
+  group.add(cells)
+  for (const side of [-1, 1])
+    for (let i = 0; i < 4; i++) {
+      detail(group, honey, [(i - 1.5) * 0.122, 0.86, side * 0.339], [0.052, 0.162 + i * 0.021, 0.062])
+    }
+  contactShadow(group, 1.6, 1.6)
   return group
 }
-
+const hive = buildHoney()
+export const createHoney = () => hive.clone()
 export function createPoison(): THREE.Group {
   const group = new THREE.Group()
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.055, 0.38, 10), new THREE.MeshStandardMaterial({ color: '#82926b', roughness: 0.9 }))
+  const stem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.055, 0.38, 10),
+    new THREE.MeshStandardMaterial({ color: '#82926b', roughness: 0.9 }),
+  )
   stem.position.y = 0.2
   group.add(stem)
   const cap = new THREE.Mesh(new THREE.SphereGeometry(0.3, 20, 12), poisonMat)
@@ -252,54 +301,8 @@ export function createBearTrap(): THREE.Group {
   const spring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.028, 8, 14), trapMat)
   spring.position.set(0, 0.1, 0.34)
   group.add(spring)
-  group.traverse(object => { if ((object as THREE.Mesh).isMesh) (object as THREE.Mesh).castShadow = true })
+  group.traverse((object) => {
+    if ((object as THREE.Mesh).isMesh) (object as THREE.Mesh).castShadow = true
+  })
   return group
-}
-
-function furMaterial(color: string, roughness = 0.98, bumpScale = 0.075): THREE.MeshStandardMaterial {
-  const material = new THREE.MeshStandardMaterial({ color, roughness })
-  if (furTexture) material.map = furTexture
-  if (furBump) { material.bumpMap = furBump; material.bumpScale = bumpScale }
-  return material
-}
-
-function ellipsoid(parent: THREE.Object3D, material: THREE.Material, position: [number, number, number], scale: [number, number, number]): THREE.Mesh {
-  const mesh = new THREE.Mesh(sphere, material)
-  mesh.position.set(...position)
-  mesh.scale.set(...scale)
-  mesh.castShadow = true
-  mesh.receiveShadow = true
-  parent.add(mesh)
-  return mesh
-}
-
-function makeFurTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas')
-  canvas.width = 256
-  canvas.height = 256
-  const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#8a725c'
-  ctx.fillRect(0, 0, 256, 256)
-  let seed = 29731
-  const random = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0
-    return seed / 4294967296
-  }
-  for (let i = 0; i < 5200; i += 1) {
-    const shade = Math.floor(85 + random() * 110)
-    ctx.strokeStyle = `rgba(${shade},${Math.floor(shade * 0.84)},${Math.floor(shade * 0.66)},${0.1 + random() * 0.23})`
-    ctx.lineWidth = 0.4 + random() * 1.1
-    const x = random() * 256
-    const y = random() * 256
-    ctx.beginPath()
-    ctx.moveTo(x, y)
-    ctx.lineTo(x + (random() - 0.5) * 2.3, y + 2 + random() * 8)
-    ctx.stroke()
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
-  texture.repeat.set(1.7, 1.2)
-  texture.anisotropy = 4
-  return texture
 }

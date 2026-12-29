@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { createNaturalTexture } from './textures'
 import { CONFIG } from './config'
 import { seededRandom } from './noise'
 import type { Terrain } from './terrain'
@@ -7,7 +8,7 @@ export type DriftwoodContact = { id: number; position: THREE.Vector3 }
 export type RiverMarker = { id: number; x: number; z: number }
 type DriftLog = { id: number; root: THREE.Group; previous: THREE.Vector3; speed: number; phase: number }
 
-const logBark = new THREE.MeshStandardMaterial({ color: '#725840', roughness: 0.97 })
+const logBark = new THREE.MeshStandardMaterial({ map:createNaturalTexture('bark'), roughness: 0.97 })
 const endGrain = new THREE.MeshStandardMaterial({ color: '#ae8a62', roughness: 0.96 })
 const logGeometry = new THREE.CylinderGeometry(0.48, 0.58, 6.05, 14, 1)
 const endGeometry = new THREE.CylinderGeometry(0.46, 0.46, 0.045, 14, 1)
@@ -63,10 +64,12 @@ export class RiverHazardField {
       log.previous.copy(log.root.position)
       log.phase += dt
       let z = log.root.position.z + log.speed * dt
-      if (z < bear.z - 42 || z > bear.z + CONFIG.river.maxLogDistance + 22) {
+      const recycled=z < bear.z - 42 || z > bear.z + CONFIG.river.maxLogDistance + 22
+      if (recycled) {
         z = bear.z + CONFIG.river.minLogDistance + this.random() * 52
       }
       this.place(log, z, terrain)
+      if(recycled) log.previous.copy(log.root.position)
       const body = log.root.children[0]
       if (body) body.rotation.x = Math.sin(log.phase * 0.8) * 0.025
     }

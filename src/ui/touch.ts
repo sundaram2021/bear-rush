@@ -52,6 +52,7 @@ export class TouchControls {
         this.stickId = null
         this.knob.style.transform = ''
         this.stick.classList.remove('is-active')
+        this.stick.style.left = this.stick.style.top = ''
         this.input.setTouchMove(0, 0)
       }
       if (e.pointerId === this.lookId) this.lookId = null
@@ -59,7 +60,7 @@ export class TouchControls {
     window.addEventListener('pointerup', end)
     window.addEventListener('pointercancel', end)
 
-    for (const btn of layer.querySelectorAll<HTMLElement>('[data-touch]')) {
+    for (const btn of root.querySelectorAll<HTMLElement>('[data-touch]')) {
       const action = btn.dataset.touch as Action
       btn.addEventListener('pointerdown', e => {
         e.preventDefault()
@@ -73,6 +74,7 @@ export class TouchControls {
       }
       btn.addEventListener('pointerup', up)
       btn.addEventListener('pointercancel', up)
+      btn.addEventListener('lostpointercapture', up)
     }
   }
 }

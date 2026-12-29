@@ -52,7 +52,7 @@ export class Minimap {
       ctx.beginPath(); ctx.moveTo(0, center + offset * scale); ctx.lineTo(SIZE, center + offset * scale); ctx.stroke()
     }
 
-    const mapPoint = (x: number, z: number) => ({ x: center + (x - map.x) * scale, y: center - (z - map.z) * scale })
+    const mapPoint = (x: number, z: number) => ({ x: center + (x - map.x) * scale, y: center + (z - map.z) * scale })
     for (const [path, color, width, dash] of [
       [map.terrain.riverX, 'rgba(111,188,192,.82)', '3.6', '0'],
       [map.terrain.trenchX, 'rgba(205,176,124,.55)', '2', '1'],
@@ -76,11 +76,11 @@ export class Minimap {
       if (Math.hypot(p.x - center, p.y - center) > radius - 7) continue
       const color = TRACK_COLORS[track.kind] ?? '#e1d5b9'
       ctx.globalAlpha = THREE.MathUtils.clamp(track.confidence, 0.14, 1)
-      ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI * 2)
+      ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2)
       ctx.fillStyle = 'rgba(15,28,23,.9)'; ctx.fill()
       ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke()
       ctx.fillStyle = color
-      ctx.font = '700 9px system-ui, sans-serif'
+      ctx.font = '700 14px system-ui, sans-serif'
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
       ctx.fillText(TRACK_LETTERS[track.kind] ?? '?', p.x, p.y + 0.5)
       ctx.globalAlpha = 1
@@ -102,11 +102,11 @@ export class Minimap {
     ctx.beginPath(); ctx.arc(center, center, radius, 0, Math.PI * 2)
     ctx.strokeStyle = 'rgba(245,241,226,.58)'; ctx.lineWidth = 2; ctx.stroke()
     ctx.fillStyle = 'rgba(245,241,226,.94)'
-    ctx.font = '800 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+    ctx.font = '800 15px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
     ctx.fillText('N', center, 15)
     ctx.save()
     ctx.translate(center, center)
-    ctx.rotate(map.heading)
+    ctx.rotate(-map.heading)
     ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(7.5, 8); ctx.lineTo(0, 4.5); ctx.lineTo(-7.5, 8); ctx.closePath()
     ctx.fillStyle = '#f2d18b'; ctx.fill()
     ctx.strokeStyle = '#17251d'; ctx.lineWidth = 1.5; ctx.stroke()
@@ -117,7 +117,7 @@ export class Minimap {
     ctx.beginPath(); ctx.arc(windX, windY, 16, 0, Math.PI * 2)
     ctx.fillStyle = 'rgba(16,31,25,.86)'; ctx.fill()
     ctx.strokeStyle = 'rgba(245,241,226,.45)'; ctx.lineWidth = 1; ctx.stroke()
-    ctx.save(); ctx.translate(windX, windY); ctx.rotate(Math.atan2(-map.wind.z, map.wind.x))
+    ctx.save(); ctx.translate(windX, windY); ctx.rotate(Math.atan2(map.wind.z, map.wind.x))
     ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(7, 0); ctx.lineTo(2, -4); ctx.moveTo(7, 0); ctx.lineTo(2, 4)
     ctx.strokeStyle = '#9dd8d0'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke()
     ctx.restore()

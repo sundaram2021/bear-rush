@@ -50,18 +50,26 @@ export class Input {
         if (codes.includes(e.code)) this.pressed_.add(action)
       }
       const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
-      if (!typing && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault()
+      if (!typing && !(e.target as HTMLElement)?.matches?.('button') && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault()
     })
     on(window, 'keyup', e => this.keys.delete(e.code))
-    on(window, 'blur', () => this.keys.clear())
+    on(window, 'blur', () => this.reset())
     on(window, 'mousedown', e => {
       if (e.button === 0 && (e.target === canvas || document.pointerLockElement === canvas)) this.pressed_.add('catch')
     })
     on(window, 'mousemove', e => {
-      if (document.pointerLockElement !== canvas) return
+      if (document.pointerLockElement !== canvas && !(e.target === canvas && e.buttons === 2)) return
       this.look.x += e.movementX * 0.0022
       this.look.y += e.movementY * 0.0022
     })
+  }
+
+  reset(): void {
+    this.keys.clear()
+    this.touchButtons.clear()
+    this.pressed_.clear()
+    this.held_.clear()
+    this.look.x = this.look.y = this.touchMove.x = this.touchMove.y = this.move.x = this.move.y = 0
   }
 
   lockPointer(): void {
@@ -88,7 +96,7 @@ export class Input {
   /** Queue one action from an ordinary UI button without holding it. */
   press(action: Action): void { this.pressed_.add(action) }
 
-  update(): void {
+  update(dt = 1 / 60): void {
     const k = (codes: string[]) => codes.some(code => this.keys.has(code))
     let x = (k(MOVE_KEYS.right) ? 1 : 0) - (k(MOVE_KEYS.left) ? 1 : 0)
     let y = (k(MOVE_KEYS.up) ? 1 : 0) - (k(MOVE_KEYS.down) ? 1 : 0)
@@ -106,6 +114,8 @@ export class Input {
       const ly = dead(pad.axes[1] ?? 0)
       if (lx !== 0 || ly !== 0 || pad.buttons.some(b => b.pressed)) this.method = 'gamepad'
       if (lx !== 0 || ly !== 0) { x = lx; y = -ly }
+      this.look.x += dead(pad.axes[2] ?? 0) * dt * 2.5
+      this.look.y += dead(pad.axes[3] ?? 0) * dt * 1.4
       const now = new Set<Action>()
       for (const [action, buttons] of Object.entries(PAD_BINDINGS) as [Action, number[]][]) {
         if (buttons.some(i => pad.buttons[i]?.pressed)) now.add(action)
