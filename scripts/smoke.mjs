@@ -81,6 +81,18 @@ try {
   await page.click('[data-screen="guide"] [data-action="back"]')
   await page.click('[data-action="sound"]')
   if (!(await page.evaluate(()=>window.__game.save.data.muted))) throw new Error('Mute setting was not persisted')
+  await page.click('[data-action="sound"]')
+  await page.evaluate(() => {
+    const { audio } = window.__game.game
+    window.heard = []
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      for (const [url, buffer] of audio.buffers) {
+        if (this.buffer === buffer && url.endsWith('.mp3')) window.heard.push(url.split('/').pop())
+      }
+      return start.apply(this, args)
+    }
+  })
   await page.click('[data-action="play"]')
   await page.waitForSelector('[data-screen="hud"].is-active')
   await page.evaluate(() => { window.__game.game.nextHazard = 9999 })
@@ -165,6 +177,15 @@ try {
   const hunted = await state(page)
   if (hunted.run.tally.honey !== 1 || hunted.run.score < 180) throw new Error(`pounce did not collect honey: ${JSON.stringify(hunted.run)}`)
 
+  stage = 'sampled audio'
+  await page.evaluate(() => {
+    const { audio } = window.__game.game
+    audio.play('fish-catch')
+    if (audio.ctx.state !== 'running' || !audio.river?.source.loop) throw new Error('River audio is not active')
+    for (const clip of ['river.mp3', 'paws.mp3', 'pounce.mp3', 'splash.mp3']) {
+      if (!window.heard.includes(clip)) throw new Error('Missing sound effect ' + clip)
+    }
+  })
   stage = 'readying controlled early-pounce case'
   const deerBefore = await page.evaluate(() => {
     const { game } = window.__game
@@ -222,6 +243,7 @@ try {
   await page.waitForSelector('[data-screen="results"].is-active', { timeout: 10_000 })
   await page.waitForTimeout(250)
   const done = await state(page)
+  if (await page.evaluate(() => !!window.__game.game.audio.river)) throw new Error('river bed left running after game over')
   if (done.best < 120 || done.bestFoods < 1) throw new Error('local best score/food count did not save')
   stage = 'far-coordinate streaming'
   const endless = await page.evaluate(() => {

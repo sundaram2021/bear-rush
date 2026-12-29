@@ -4,7 +4,7 @@ export const DEFAULT_CONFIG = {
     speedRamp: 0.06,
     maxSpeed: 12.2,
     sprintMultiplier: 1.52,
-    maxFood: 8,
+    maxFood: 10,
     maxHazards: 7,
     invulnerabilitySeconds: 1.4,
   },

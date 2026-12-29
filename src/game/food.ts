@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { CONFIG, type FoodKind } from './config'
+import { poseAtDistance } from './wildlife'
 import { seededRandom } from './noise'
 import { createHoney, createPrey, createSalmon, type AnimalRig } from './models'
 import type { Terrain } from './terrain'
@@ -33,6 +34,7 @@ type FoodActor = {
   velocity: THREE.Vector3
   phase: number
   swimZ: number
+  fin?: THREE.Object3D
   age: number
   state: PreyState
   stamina: number
@@ -67,6 +69,10 @@ export class FoodField {
     const root = rig?.root ?? (kind === 'salmon' ? createSalmon() : createHoney())
     root.position.copy(point)
     if (kind !== 'salmon') root.position.y = terrain.heightAt(point.x, point.z)
+    else {
+      root.position.y = terrain.surfaceY(point.z) - 0.132
+      root.scale.setScalar(0.74 + 0.09 * (this.nextId % 3))
+    }
 
     this.group.add(root)
     this.actors.push({
@@ -78,6 +84,7 @@ export class FoodField {
       velocity: new THREE.Vector3(),
       phase: this.random() * Math.PI * 2,
       swimZ: point.z,
+      fin: kind === 'salmon' ? root.getObjectByName('fin') : undefined,
       age: 0,
       state: 'roaming',
       stamina: 1,
@@ -116,11 +123,24 @@ export class FoodField {
 
   spawnAround(kind: FoodKind, bear: THREE.Vector3, terrain: Terrain, preferredBearing?: number, radiusScale = 1): boolean {
     if (kind === 'salmon') {
+      const shoal = this.actors.filter((a) => a.kind === 'salmon')
+      if (shoal.length >= 3) return false
+      // Only form groups out of reach. Replenishing the nearest fish under
+      // the player's paws otherwise allows an endless fishing streak in place.
+      const leader = shoal.find((a) => {
+        const d = a.root.position.distanceToSquared(bear)
+        return d > 24 * 24 && d < 100 * 100
+      })
+      if (leader) {
+        const z = leader.swimZ + (shoal.some((f) => f.swimZ > leader.swimZ) ? -3.8 : 3.2)
+        this.spawn(kind, new THREE.Vector3(terrain.riverX(z), terrain.surfaceY(z), z), terrain)
+        return true
+      }
       for (let attempt = 0; attempt < 36; attempt += 1) {
         const z = bear.z - 21 - this.random() * 42
         const x = terrain.riverX(z)
         if (Math.abs(x - bear.x) > CONFIG.hunt.trackingRadius * 0.85) continue
-        this.spawn(kind, new THREE.Vector3(x, terrain.waterY(z) + 0.25, z), terrain)
+        this.spawn(kind, new THREE.Vector3(x, terrain.surfaceY(z), z), terrain)
         return true
       }
       return false
@@ -183,18 +203,29 @@ export class FoodField {
       }
 
       if (actor.kind === 'salmon') {
-        const close = distance < CONFIG.hunt.fishFleeRadius
-        const swimRate = close ? CONFIG.hunt.fishEscapeSpeed : -CONFIG.hunt.fishUpstreamSpeed
-        actor.swimZ += dt * swimRate
+        // A quiet approach lets the bear get closer before the fish bolts downstream.
+        const close = distance < CONFIG.hunt.fishFleeRadius * (stalking ? 0.46 : 1)
+        const burst = (actor.phase + actor.id * 0.77) % 4.65
+        const rate = close
+          ? CONFIG.hunt.fishEscapeSpeed * (burst < 0.75 ? 1.34 : burst < 2.6 ? 0.52 : 1)
+          : -CONFIG.hunt.fishUpstreamSpeed
+        actor.velocity.z = THREE.MathUtils.damp(actor.velocity.z, rate * (0.94 + 0.13 * Math.sin(actor.phase * 1.12)), 5, dt)
+        actor.swimZ += actor.velocity.z * dt
         const z = actor.swimZ
-        const x = terrain.riverX(z) + Math.sin(actor.phase * 0.38) * 0.48
-        const near = Math.hypot(x - bear.x, z - bear.z)
-        const leap = near < 8 ? Math.max(0, 1 - near / 8) * Math.abs(Math.sin(actor.phase * 2.4)) : 0
-        actor.root.position.set(x, terrain.waterY(z) + 0.23 + leap * 0.58, z)
-        actor.root.rotation.y = close ? Math.PI : 0
-        actor.root.rotation.x = leap * 0.4
-        const tail = actor.root.getObjectByName('fin')
-        if (tail) tail.rotation.y = Math.sin(actor.phase * 10) * 0.25
+        const lane = ((actor.id % 3) - 1) * 0.77 + 0.39 * Math.sin(actor.phase * 0.73)
+        const x = terrain.riverX(z) + lane
+        const air = close && burst < 0.64 ? burst / 0.64 : 0
+        const leap = 4 * air * (1 - air)
+        const y = terrain.surfaceY(z) - 0.135 + 0.036 * Math.sin(2.3 * actor.phase) + leap * 0.62
+        const beat = Math.sin(actor.gait)
+        actor.gait += dt * (close ? 17 : 8)
+        const heading = Math.atan2((terrain.riverX(z + 0.4) - terrain.riverX(z - 0.4)) / 0.8, 1) + (close ? Math.PI : 0)
+        const yaw = heading - actor.root.rotation.y
+        actor.root.rotation.y += Math.atan2(Math.sin(yaw), Math.cos(yaw)) * (1 - Math.exp(-dt * 8))
+        actor.root.position.set(x, y, z)
+        actor.root.rotation.x = air > 0 ? 0.85 * (1 - 2 * air) : 0.052 * beat
+        actor.root.rotation.z = beat * 0.09
+        if (actor.fin) actor.fin.rotation.y = beat * (close ? 0.64 : 0.4)
         this.updateTrack(actor, distance)
         continue
       }
@@ -281,8 +312,11 @@ export class FoodField {
         actor.velocity.z = vx * 0.55
       }
       actor.root.position.y = terrain.heightAt(actor.root.position.x, actor.root.position.z)
-      if (actor.velocity.lengthSq() > 0.06) actor.root.rotation.y = Math.atan2(-actor.velocity.x, -actor.velocity.z)
-      if (actor.rig) this.animatePrey(actor, dt)
+      if (actor.velocity.lengthSq() > 0.06) {
+        const turn = Math.atan2(-actor.velocity.x, -actor.velocity.z) - actor.root.rotation.y
+        actor.root.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 10))
+      }
+      if (actor.rig) this.animatePrey(actor, dt, distance, terrain)
       this.updateTrack(actor, distance)
     }
     if (remove.length) {
@@ -407,6 +441,17 @@ export class FoodField {
     return lead
   }
 
+  /** Reuse the three shader slots. Remove the wake as soon as a fish is caught. */
+  writeRipples(out: THREE.Vector3[]): void {
+    let i = 0
+    for (const actor of this.actors) {
+      if (actor.kind !== 'salmon' || i >= out.length) continue
+      const { x, z } = actor.root.position
+      out[i++].set(x, z, Math.abs(actor.velocity.z) > 1 ? 0.94 : 0.42)
+    }
+    for (; i < out.length; i++) out[i].z = 0
+  }
+
   tracks(bear: THREE.Vector3): WildlifeTrack[] {
     const limit = CONFIG.hunt.trackingRadius + 24
     return this.actors.flatMap((actor) => {
@@ -477,13 +522,31 @@ export class FoodField {
     actor.trackRefresh = CONFIG.hunt.trackRefreshSeconds
   }
 
-  private animatePrey(actor: FoodActor, dt: number): void {
+  private animatePrey(actor: FoodActor, dt: number, distance: number, terrain: Terrain): void {
     if (!actor.rig) return
     const speed = actor.velocity.length()
     const kind = actor.kind as PreyKind
     const stride = THREE.MathUtils.clamp(speed / CONFIG.hunt.fleeSpeed[kind], 0, 1)
     actor.gait += dt * (2.2 + speed * 1.25)
     const phase = actor.gait
+    if (poseAtDistance(actor.rig, distance, phase, stride)) return
+    const { x, z } = actor.root.position
+    const slope = terrain.sample(x, z).normal.applyAxisAngle(THREE.Object3D.DEFAULT_UP, -actor.root.rotation.y)
+    const pitch = Math.atan2(slope.z, slope.y)
+    actor.root.getObjectByName('contact')!.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, slope)
+    const ears = actor.rig.ears!
+    for (let i = 0; i < ears.length; i++) {
+      const side = i === 1 ? 1 : -1
+      const twitch = Math.max(0, Math.sin(actor.phase * 2.73 + i * 3.14)) ** 18
+      ears[i].rotation.y = side * (-0.54 + 0.46 * twitch + (actor.state === 'alert' ? 0.31 : 0))
+      ears[i].rotation.x = THREE.MathUtils.damp(
+        ears[i].rotation.x,
+        (kind === 'rabbit' ? 0.32 : 0.18) + stride * 0.67,
+        10,
+        dt,
+      )
+    }
+    actor.rig.head.rotation.y = Math.sin(actor.phase * 1.44) * (0.07 + (actor.state === 'roaming' ? 0.21 : 0))
     const phases =
       actor.state === 'roaming' || actor.state === 'alert'
         ? [0, Math.PI, Math.PI * 1.5, Math.PI * 0.5]
@@ -513,7 +576,14 @@ export class FoodField {
         : kind === 'rabbit'
           ? Math.sin(phase) * stride * 0.04
           : 0
-    actor.rig.body.rotation.x = actor.state === 'fleeing' ? -0.025 : 0
+    actor.rig.body.rotation.x = THREE.MathUtils.damp(
+      actor.rig.body.rotation.x,
+      THREE.MathUtils.clamp(pitch, -0.53, 0.53) + stride * 0.053 * Math.sin(phase - 0.5),
+      10,
+      dt,
+    )
+    actor.rig.body.rotation.z -= slope.x * 0.28
+    if (actor.rig.tail) actor.rig.tail.rotation.y = Math.sin(actor.phase * 3.4) * (kind === 'coyote' ? 0.35 : 0.12)
     if (actor.rig.tail) actor.rig.tail.rotation.x = Math.sin(phase * 0.35) * stride * (kind === 'coyote' ? 0.14 : 0.045)
   }
 }

@@ -58,20 +58,37 @@ export class ValleyLight {
     })
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(300, 48, 24), material)
     mesh.frustumCulled = false
-    mesh.renderOrder = -10
+    mesh.renderOrder = 10
     return mesh
   }
 
+  readonly wake = { value: new THREE.Vector3() }
+  readonly fish = { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] }
+
   water(): THREE.MeshStandardMaterial {
-    const water = new THREE.MeshStandardMaterial({ roughness: 0.27, vertexColors: true, side: THREE.DoubleSide })
+    // Draw the actual bed and submerged fish first. Looking across the river
+    // reflects the ridge. Looking down reveals stones through the shallows.
+    const water = new THREE.MeshStandardMaterial({
+      roughness: 0.42,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+    })
     water.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.uniforms)
+      Object.assign(shader.uniforms, this.uniforms, { wake: this.wake, fish: this.fish })
       shader.uniforms.ripples = { value: loadAlpinePbrTextures()?.rockNormal }
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 riverPos;')
         .replace(
-          '#include <worldpos_vertex>',
-          '#include <worldpos_vertex>\nriverPos = (modelMatrix * vec4(transformed,1.)).xyz;',
+          '#include <common>',
+          '#include <common>\nvarying vec3 riverPos; varying float lateral; uniform float clock;',
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          riverPos=(modelMatrix*vec4(position,1.)).xyz;
+          lateral=uv.x;
+          float run=riverPos.z-clock*1.65;
+          transformed.y+=(.016*sin(run*3.7+lateral*4.)+.012*sin(run*5.-lateral*3.))*max(0.,1.-abs(lateral)*.24);`,
         )
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -79,27 +96,43 @@ export class ValleyLight {
           `#include <common>
           uniform float clock;
           varying vec3 riverPos;
+          varying float lateral;
+          uniform vec3 wake;
+          uniform vec3 fish[3];
           uniform sampler2D ripples;
           ${skySample}
-          float wave(vec2 p) {
-            return sin(p.x*5. + 2.*sin(p.y*4.))*.46 + sin(p.y*9.+sin(p.x*7.))*.38
-              + sin(p.x*17. + p.y*22. + sin(p.y*13.))*.16;
+          vec3 rings(vec3 source, float size) {
+            vec2 delta=riverPos.xz-source.xy;
+            float r=length(delta);
+            float fade=source.z*(1.-smoothstep(.0,size,r));
+            float phase=r*16.-clock*10.;
+            return vec3(delta/(.06+r)*cos(phase)*.12,smoothstep(.82,1.,sin(phase)))*fade;
           }`,
         )
         .replace(
           '#include <opaque_fragment>',
           `
-          vec2 flow = riverPos.xz * vec2(.59,.86) - vec2(0., clock * 1.2);
-          vec2 rip = texture2D(ripples,flow*vec2(.09,.145)).xy-.5;
-          rip += texture2D(ripples,flow.yx*.043+clock*.017).yx-.5;
-          vec3 n = normalize(vec3(.025*wave(flow)+.21*rip.x,1.,.035*wave(flow.yx)+.30*rip.y));
-          vec3 view = normalize(cameraPosition-riverPos);
-          vec3 reflected = reflect(-view,n);
-          float fresnel = pow(1.-clamp(dot(n,view),0.,1.),3.);
-          vec3 light = normalize(vec3(-.7,.6,-.65));
-          float glint = pow(max(dot(light,reflected),0.),105.);
-          outgoingLight = mix(outgoingLight,horizon(reflected)*vec3(.6,.73,.76),.09+.39*fresnel)
-            + vec3(3.,2.5,1.7)*glint + .08*smoothstep(.78,1.,wave(flow));
+          float edge=smoothstep(2.1,3.7,abs(lateral));
+          vec2 channel=vec2(lateral,riverPos.z);
+          vec2 flow=channel-vec2(.09*sin(riverPos.z*1.6+clock),clock*1.38);
+          vec2 ripple=texture2D(ripples,flow*vec2(.31,.16)).xy-.5;
+          ripple+=texture2D(ripples,flow.yx*vec2(.073,.19)+clock*.024).yx-.5;
+          vec3 ringsAround=rings(wake,2.8);
+          for(int i=0;i<3;i++)ringsAround+=rings(fish[i],1.28);
+          float roll=sin(3.8*flow.y+3.2*ripple.y+sin(flow.x*5.));
+          vec2 slope=vec2(.19,.27)*ripple+ringsAround.xy+vec2(.017,.032)*roll;
+          vec3 n=normalize(vec3(slope.x,1.,slope.y));
+          vec3 view=normalize(cameraPosition-riverPos);
+          vec3 reflected=reflect(-view,n);
+          float fresnel=pow(1.-clamp(dot(n,view),0.,1.),3.);
+          float glint=pow(max(dot(normalize(vec3(-.7,.6,-.65)),reflected),0.),175.);
+          float turbulence=abs(ripple.x)+abs(ripple.y)*.57;
+          float white=smoothstep(.32,.62,turbulence+.165*edge+.055*roll)*(.13+.81*edge);
+          float foam=clamp(white+ringsAround.z*.63,0.,1.);
+          vec3 sky=horizon(reflected)*vec3(.64,.88,.96);
+          outgoingLight=mix(outgoingLight,sky,.14+.74*fresnel)+vec3(4.,3.4,2.7)*glint;
+          outgoingLight=mix(outgoingLight,vec3(.74,.88,.88),foam);
+          diffuseColor.a=clamp(.37-.18*edge+.57*fresnel+.51*foam+.12*turbulence,.17,.98);
           #include <opaque_fragment>`,
         )
     }
@@ -121,12 +154,14 @@ export class ValleyLight {
           '#include <common>',
           `#include <common>
         uniform float clock;
+        ${pine ? '' : 'attribute float plantType;'}
         varying float height;`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
           height = uv.y;
+          ${pine ? '' : 'vMapUv.x+=plantType/3.;'}
           vec3 base = instanceMatrix[3].xyz;
           float sway = sin(clock * 1.8 + dot(base.xz,vec2(.9,1.7)));
           transformed.x += sway * height * height * ${pine ? '0.006' : '0.079'};
@@ -194,9 +229,15 @@ export function crag(detail = 1): THREE.BufferGeometry {
       z = v.getZ(i)
     const key = [x, y, z].join(',')
     if (!corners.has(key)) corners.set(key, 0.8 + random() * 0.46)
-    const s = corners.get(key)!
-    v.setXYZ(i, x * s + y * 0.23, Math.min(0.69, y * s) + x * 0.12, z * s)
+    const s = 0.59 + 0.41 * corners.get(key)!
+    v.setXYZ(i, x * s + y * 0.23, y * s * 0.84 + x * 0.12, z * s)
   }
-  geo.computeVertexNormals()
+  // Use the rounded parent shape for smooth lighting across UV splits.
+  const normal = geo.attributes.normal
+  const axis = new THREE.Vector3()
+  for (let i = 0; i < v.count; i++) {
+    axis.set(v.getX(i), v.getY(i) * 1.3, v.getZ(i)).normalize()
+    normal.setXYZ(i, axis.x, axis.y, axis.z)
+  }
   return geo
 }

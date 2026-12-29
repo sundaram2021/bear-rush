@@ -6,6 +6,7 @@ import { ValleyLight, crag, plantGeometry } from './alpine'
 import { createNaturalTexture, loadAlpinePbrTextures } from './textures'
 
 type Chunk = { root: THREE.Group; disposables: THREE.BufferGeometry[] }
+type Swap = { remove: string; key: string; x: number; z: number }
 type Matrix = THREE.Matrix4
 
 /** Seeded, seamless landscape streamed around a player at arbitrary world coordinates. */
@@ -25,17 +26,21 @@ export class World {
   private readonly snowRandom = seededRandom(1822)
   private readonly trunkGeo = new THREE.CylinderGeometry(0.12, 0.52, 1, 9)
   private readonly trees = [0, 1].map((i) => plantGeometry(i, 2, 3))
-  private readonly plants = [0, 1, 2].map((i) => plantGeometry(i, 3, 2))
+  private readonly plant = plantGeometry(0, 3, 2)
   private readonly rockGeo = crag()
   private readonly gravelGeo = crag(0)
   private readonly bark = new THREE.MeshStandardMaterial({ map: createNaturalTexture('bark'), roughness: 0.96 })
   private readonly stone = new THREE.MeshStandardMaterial({
     map: loadAlpinePbrTextures()?.rockDiffuse ?? null,
-    color: '#aaa39d',
-    roughness: 0.94,
+    color: '#dedad5',
+    roughness: 0.72,
   })
   private readonly waterMaterial = this.light.water()
   private cell = ''
+  private swaps: Swap[] = []
+  private coverCell = ''
+  private cover = new Map<string, THREE.Group>()
+  private economy = false
 
   constructor() {
     this.bark.onBeforeCompile = (shader) => {
@@ -67,6 +72,14 @@ export class World {
     this.update(0, new THREE.Vector3(-5, 0, 5))
   }
 
+  get fishRipples() {
+    return this.light.fish.value
+  }
+
+  setWake(center: THREE.Vector3, speed: number, wading: boolean): void {
+    this.light.wake.value.set(center.x, center.z, wading ? Math.min(1, speed * 0.36) : 0)
+  }
+
   get weatherLabel(): 'Clear' | 'Changing' | 'Snowing' {
     if (this.snowAmount > 0.68) return 'Snowing'
     if (this.snowAmount < 0.32) return 'Clear'
@@ -86,6 +99,8 @@ export class World {
   }
 
   setShadowSize(size: number): void {
+    this.economy = size <= 512
+    this.coverCell = ''
     const shadow = this.sun.shadow
     if (shadow.mapSize.x === size) return
     shadow.mapSize.set(size, size)
@@ -101,6 +116,7 @@ export class World {
   update(dt: number, center: THREE.Vector3): void {
     this.time += Math.max(0, dt)
     this.ensureChunks(center.x, center.z)
+    this.updateCover(center.x, center.z)
     const period = CONFIG.world.seasonPeriod
     this.snowAmount = 0.5 + 0.5 * Math.sin((this.time / period) * Math.PI * 2 - Math.PI / 2)
     this.snowAmount = smoothstep(0.12, 0.9, this.snowAmount)
@@ -126,12 +142,13 @@ export class World {
       const dx = Math.max(0, Math.abs(center.x - root.position.x - size / 2) - size / 2)
       const dz = Math.max(0, Math.abs(center.z - root.position.z - size / 2) - size / 2)
       const distance = Math.hypot(dx, dz)
+      root.visible = distance < (this.economy ? 126 : 182)
+      if (!root.visible) continue
       for (const obj of root.children) {
         if (!(obj instanceof THREE.InstancedMesh)) continue
-        const cover = obj.material === this.meadow
         const gravel = obj.geometry === this.gravelGeo
-        obj.visible = distance < (cover ? 48 : gravel ? 68 : 170)
-        obj.castShadow = !cover && !gravel && distance < 54
+        obj.visible = distance < (gravel ? 39 : obj.geometry === this.rockGeo ? 95 : 157)
+        obj.castShadow = !gravel && distance < 54
       }
     }
   }
@@ -141,29 +158,40 @@ export class World {
     const cx = Math.floor(x / size)
     const cz = Math.floor(z / size)
     const next = `${cx},${cz}`
-    if (this.cell === next) return
-    this.cell = next
-    const radius = CONFIG.world.renderChunkRadius
-    const wanted = new Set<string>()
-    for (let dz = -radius; dz <= radius; dz += 1) {
-      for (let dx = -radius; dx <= radius; dx += 1) {
-        const chunkX = cx + dx
-        const chunkZ = cz + dz
-        const key = `${chunkX},${chunkZ}`
-        wanted.add(key)
-        if (!this.chunks.has(key)) this.chunks.set(key, this.createChunk(chunkX, chunkZ))
+    if (this.cell !== next) {
+      this.cell = next
+      const radius = CONFIG.world.renderChunkRadius
+      const wanted = new Set<string>()
+      const missing: Omit<Swap, 'remove'>[] = []
+      for (let dz = -radius; dz <= radius; dz++)
+        for (let dx = -radius; dx <= radius; dx++) {
+          const key = `${cx + dx},${cz + dz}`
+          wanted.add(key)
+          if (!this.chunks.has(key)) missing.push({ key, x: cx + dx, z: cz + dz })
+        }
+      const stale = [...this.chunks.keys()].filter((key) => !wanted.has(key))
+      // Cold starts and teleports need a complete local collision field immediately.
+      // Adjacent crossings replace one distant tile per frame, nearest first.
+      const near = (c: (typeof missing)[number]) => Math.max(Math.abs(cx - c.x), Math.abs(cz - c.z))
+      missing.sort((a, b) => near(a) - near(b))
+      this.swaps = missing.map((tile, i) => ({ ...tile, remove: stale[i] }))
+      if (missing.length && near(missing[0]) < radius) {
+        while (this.swaps.length) this.swapChunk(this.swaps.shift()!)
       }
     }
-    for (const [key, chunk] of this.chunks) {
-      if (wanted.has(key)) continue
-      this.terrain.obstacles.release(chunk.root.position.x, chunk.root.position.z, size)
-      this.scene.remove(chunk.root)
-      for (const mesh of chunk.root.children) {
-        if (mesh instanceof THREE.InstancedMesh) mesh.dispose()
-      }
-      for (const geometry of chunk.disposables) geometry.dispose()
-      this.chunks.delete(key)
+    if (this.swaps.length) this.swapChunk(this.swaps.shift()!)
+  }
+
+  private swapChunk({ remove, key, x, z }: Swap): void {
+    const stale = this.chunks.get(remove)
+    if (stale) {
+      this.terrain.obstacles.release(stale.root.position.x, stale.root.position.z, this.terrain.chunkSize)
+      this.scene.remove(stale.root)
+      for (const mesh of stale.root.children) if (mesh instanceof THREE.InstancedMesh) mesh.dispose()
+      for (const geometry of stale.disposables) geometry.dispose()
+      this.chunks.delete(remove)
     }
+    this.chunks.set(key, this.createChunk(x, z))
   }
 
   private createChunk(chunkX: number, chunkZ: number): Chunk {
@@ -188,22 +216,24 @@ export class World {
     const size = this.terrain.chunkSize
     const middle = originZ + size * 0.5
     if (Math.floor(this.terrain.riverX(middle) / size) * size !== originX) return
-    const segments = 48
-    const across = 10
+    const segments = 80
+    const across = 12
+    const uv: number[] = []
     const positions: number[] = []
     const colors: number[] = []
 
     const indices: number[] = []
-    const deep = new THREE.Color('#12423e')
-    const shallows = new THREE.Color('#657c65')
+    const deep = new THREE.Color('#145c60')
+    const shallows = new THREE.Color('#749987')
     for (let i = 0; i <= segments; i += 1) {
       const z = originZ + (i / segments) * size
       const center = this.terrain.riverX(z)
-      const y = this.terrain.waterY(z) + 0.19
+      const y = this.terrain.surfaceY(z)
       for (let j = 0; j <= across; j += 1) {
         const u = j / across
         const x = center + (u - 0.5) * (CONFIG.world.riverWidth + 1.8)
         positions.push(x - originX, y, z - originZ)
+        uv.push(x - center, z)
 
         const color = deep.clone().lerp(shallows, Math.pow(Math.abs(u - 0.5) * 2, 1.35) * 0.56)
         colors.push(color.r, color.g, color.b)
@@ -216,6 +246,7 @@ export class World {
     }
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
 
     geometry.setIndex(indices)
@@ -234,42 +265,18 @@ export class World {
     const random = seededRandom((Math.imul(chunkX, 73856093) ^ Math.imul(chunkZ, 19349663) ^ 880127) >>> 0)
     const trunks: Matrix[] = []
     const pines: Matrix[][] = [[], []]
-    const cover: Matrix[][] = [[], [], []]
     const rocks: Matrix[] = []
-    // Use the rendered triangles for plant roots, including on steep banks.
-    const grid = CONFIG.world.chunkGrid
-    const at = (x: number, z: number) => {
-      const gx = (x * grid) / size,
-        gz = (z * grid) / size
-      const ix = Math.floor(gx),
-        iz = Math.floor(gz)
-      const u = gx - ix,
-        v = gz - iz
-      const i = iz * (grid + 1) + ix
-      const positions = ground.attributes.position
-      const a = positions.getY(i + 1),
-        b = positions.getY(i + grid + 1)
-      return u + v < 1
-        ? a * u + b * v + positions.getY(i) * (1 - u - v)
-        : a * (1 - v) + b * (1 - u) + positions.getY(i + grid + 2) * (u + v - 1)
-    }
-    const rotate = new THREE.Euler()
-    const position = new THREE.Vector3()
-    const scale = new THREE.Vector3()
-    const quaternion = new THREE.Quaternion()
-    const compose = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0): Matrix => {
-      position.set(x, y, z)
-      scale.set(sx, sy, sz)
-      rotate.set(0, yaw, 0)
-      quaternion.setFromEuler(rotate)
-      return new THREE.Matrix4().compose(position, quaternion, scale)
-    }
+    const at = this.groundSampler(ground)
+    const compose = this.matrixWriter()
     const clear = (x: number, z: number) => {
       const wx = originX + x,
         wz = originZ + z
       const river = Math.abs(wx - this.terrain.riverX(wz))
       return river > 5 && this.terrain.trenchDistance(wx, wz) > 5
     }
+    // Avoid narrow V-shaped pockets between neighboring trunks. Reserve the
+    // same clearance along tile seams regardless of which side streams first.
+    const stems: { x: number; z: number }[] = []
     for (let i = 0; i < 79; i++) {
       const x = random() * size,
         z = random() * size
@@ -282,6 +289,12 @@ export class World {
       const width = height * (0.28 + random() * 0.22)
       const yaw = random() * Math.PI * 2
       const kind = random() < 0.52 ? 0 : 1
+      if (
+        Math.min(x, z, size - x, size - z) < 0.83 ||
+        stems.some((tree) => (tree.x - x) ** 2 + (tree.z - z) ** 2 < 1.66 ** 2)
+      )
+        continue
+      stems.push({ x, z })
       if (kind === 0)
         trunks.push(compose(x, y + height * 0.28 - 0.38, z, height * 0.036, height * 0.58, height * 0.036, yaw))
       this.terrain.obstacles.add(wx, wz, 0.08 + height * 0.013)
@@ -304,39 +317,120 @@ export class World {
     // Gravel bars and scattered half-submerged boulders trace the actual waterline.
     const gravel: Matrix[] = []
     const bank = seededRandom(66511 ^ Math.imul(chunkZ, 1709))
-    for (let i = 0; i < 330; i++) {
+    const nearRiver = Math.abs(originX + size / 2 - this.terrain.riverX(originZ + size / 2)) < size * 0.95
+    for (let i = 0; nearRiver && i < 372; i++) {
       const z = bank() * size
-      const x = this.terrain.riverX(originZ + z) - originX + (bank() < 0.5 ? -1 : 1) * (3.25 + bank() * 1.8)
-      const r = 0.08 + bank() ** 4 * 0.6
+      const x = this.terrain.riverX(originZ + z) - originX + (bank() < 0.5 ? -1 : 1) * (2.78 + bank() * 2.1)
+      const r = 0.06 + bank() ** 4 * 0.52
       const yaw = bank() * Math.PI
-      if (x >= 0 && x < size) gravel.push(compose(x, at(x, z), z, r * 1.45, r * 0.69, r, yaw))
+      if (x >= 0 && x < size) (r > 0.27 ? rocks : gravel).push(compose(x, at(x, z), z, r * 1.45, r * 0.69, r, yaw))
     }
     this.addInstances(root, this.gravelGeo, this.stone, gravel, false)
     this.addInstances(root, this.rockGeo, this.stone, rocks, true)
-    for (let i = 0; i < 2350; i++) {
-      const x = random() * size,
-        z = random() * size
-      const wx = originX + x,
-        wz = originZ + z
-      if (!clear(x, z)) continue
-      const y = at(x, z)
-      const patch = Math.sin(wx * 0.23 + Math.cos(wz * 0.13)) * Math.sin(wz * 0.35 + wx * 0.12)
-      const cell = patch > 0.42 && random() < 0.44 ? 1 : patch < -0.25 && random() < 0.65 ? 2 : 0
-      const h = (0.16 + random() * 0.43) * (cell === 1 ? 1.65 : 1)
-      const w = h * (1.4 + random() * 0.8)
-      if (y < 24) cover[cell].push(compose(x, y - h * 0.09, z, w, h, w, random() * Math.PI))
+  }
+
+  private matrixWriter() {
+    const rotate = new THREE.Euler()
+    const position = new THREE.Vector3()
+    const scale = new THREE.Vector3()
+    const quaternion = new THREE.Quaternion()
+    const compose = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0): Matrix => {
+      position.set(x, y, z)
+      scale.set(sx, sy, sz)
+      rotate.set(0, yaw, 0)
+      quaternion.setFromEuler(rotate)
+      return new THREE.Matrix4().compose(position, quaternion, scale)
     }
-    // Broken groups at two scales soften the hard edge of isolated tufts.
-    for (let i = 0; i < 1400; i++) {
-      const x = random() * size,
-        z = random() * size
-      if (!clear(x, z)) continue
-      const h = 0.105 + random() * 0.17,
-        w = h * (2.2 + random() * 1.65)
-      const y = at(x, z)
-      if (y < 22) cover[random() < 0.75 ? 0 : 2].push(compose(x, y - 0.04, z, w, h, w, random() * Math.PI))
+    return compose
+  }
+
+  private groundSampler(ground: THREE.BufferGeometry) {
+    const size = this.terrain.chunkSize
+    // Use the rendered triangles for plant roots, including on steep banks.
+    const grid = CONFIG.world.chunkGrid
+    const at = (x: number, z: number) => {
+      const gx = (x * grid) / size,
+        gz = (z * grid) / size
+      const ix = Math.floor(gx),
+        iz = Math.floor(gz)
+      const u = gx - ix,
+        v = gz - iz
+      const i = iz * (grid + 1) + ix
+      const positions = ground.attributes.position
+      const a = positions.getY(i + 1),
+        b = positions.getY(i + grid + 1)
+      return u + v < 1
+        ? a * u + b * v + positions.getY(i) * (1 - u - v)
+        : a * (1 - v) + b * (1 - u) + positions.getY(i + grid + 2) * (u + v - 1)
     }
-    this.plants.forEach((geo, i) => this.addInstances(root, geo, this.meadow, cover[i], false))
+    return at
+  }
+
+  // Small, separately culled vegetation patches track the camera. Even after
+  // hours of travel there are at most 49 live patches and 25 terrain tiles.
+  private updateCover(x: number, z: number): void {
+    const width = this.terrain.chunkSize / 5
+    const cx = Math.floor(x / width),
+      cz = Math.floor(z / width),
+      next = cx + ',' + cz
+    if (this.coverCell === next) return
+    const radius = this.economy ? 2 : 3
+    const keep = new Set<string>()
+    this.coverCell = next
+    for (let j = -radius; j <= radius; j++)
+      for (let i = -radius; i <= radius; i++) {
+        if (i * i + j * j > (radius + 0.45) ** 2) continue
+        const gx = cx + i,
+          gz = cz + j,
+          key = gx + ',' + gz
+        keep.add(key)
+        if (this.cover.has(key)) continue
+        const tile = this.chunks.get(Math.floor(gx / 5) + ',' + Math.floor(gz / 5))
+        if (!tile) continue
+        const root = new THREE.Group()
+        root.position.set(gx * width, 0, gz * width)
+        const at = this.groundSampler(tile.disposables[0])
+        const originX = root.position.x - tile.root.position.x,
+          originZ = root.position.z - tile.root.position.z
+        const compose = this.matrixWriter()
+        const cover: Matrix[] = [],
+          species: number[] = []
+        const random = seededRandom(Math.imul(gx, 19349663) ^ Math.imul(gz, 73856093) ^ 1773)
+        for (let k = 0; k < 172; k++) {
+          const u = random() * width,
+            v = random() * width
+          const wx = root.position.x + u,
+            wz = root.position.z + v
+          const bank = Math.abs(wx - this.terrain.riverX(wz))
+          if (bank < 4.15 || this.terrain.trenchDistance(wx, wz) < 4.8) continue
+          const y = at(originX + u, originZ + v)
+          if (y > 23) continue
+          const patch = Math.sin(wx * 0.23 + Math.cos(wz * 0.13)) * Math.sin(wz * 0.35 + wx * 0.12)
+          const shore = bank < 5.7
+          const cell = shore ? 0 : patch > 0.45 && random() < 0.43 ? 1 : patch < -0.2 && random() < 0.77 ? 2 : 0
+          const h = (0.1 + random() ** 1.6 * 0.44) * (cell === 1 ? 1.66 : shore ? 1.35 : 1)
+          const w = h * (shore ? 1.1 : 1.5 + random() * 0.94)
+          species.push(cell)
+          cover.push(compose(u, y - h * 0.11, v, w, h, w, random() * Math.PI))
+        }
+        if (cover.length) {
+          const geo = this.plant.clone()
+          geo.setAttribute('plantType', new THREE.InstancedBufferAttribute(new Float32Array(species), 1))
+          this.addInstances(root, geo, this.meadow, cover, false)
+        }
+        this.cover.set(key, root)
+        this.scene.add(root)
+      }
+    for (const [key, root] of this.cover) {
+      if (keep.has(key)) continue
+      for (const mesh of root.children)
+        if (mesh instanceof THREE.InstancedMesh) {
+          mesh.geometry.dispose()
+          mesh.dispose()
+        }
+      this.scene.remove(root)
+      this.cover.delete(key)
+    }
   }
 
   private addInstances(
@@ -349,6 +443,15 @@ export class World {
     if (!matrices.length) return
     const mesh = new THREE.InstancedMesh(geometry, material, matrices.length)
     matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix))
+    if (material === this.stone || material === this.meadow) {
+      const tint = new THREE.Color()
+      const random = seededRandom(matrices.length * 39943)
+      for (let i = 0; i < matrices.length; i++) {
+        if (material === this.meadow) tint.setRGB(0.53 + random() * 0.47, 0.75 + random() * 0.3, 0.68 + random() * 0.35)
+        else tint.setHSL(0.065 + random() * 0.08, 0.03 + random() * 0.23, 0.48 + random() * 0.46)
+        mesh.setColorAt(i, tint)
+      }
+    }
     mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage)
     mesh.castShadow = shadow
     mesh.receiveShadow = true

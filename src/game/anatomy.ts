@@ -8,6 +8,8 @@ export type Rig = {
   head: THREE.Group
   legs: THREE.Group[]
   tail?: THREE.Group
+  distant?: THREE.Mesh
+  ears?: THREE.Group[]
 }
 type Point = [number, number, number]
 type Ring = [number, number, number, number, number?]
@@ -105,7 +107,7 @@ export function profile(
 
 /** Area-weighted tapered guard hairs. Each tuft inherits its root normal
  * and follows the same moving part as the undercoat, with no per-frame rebuild. */
-function groom(mesh: THREE.Mesh, density: number, length: number, vertical = false): void {
+export function groom(mesh: THREE.Mesh, density: number, length: number, vertical = false, pigment?: string): void {
   const geo = mesh.geometry,
     indices = geo.index!
   const points = geo.attributes.position,
@@ -163,7 +165,7 @@ function groom(mesh: THREE.Mesh, density: number, length: number, vertical = fal
         tip.z,
       )
       const value = geo.attributes.color.getX(ia) * (0.48 + random() * 0.69)
-      tint.set(random() > 0.96 ? '#af855b' : '#704328').multiplyScalar(value)
+      tint.set(pigment ?? (random() > 0.96 ? '#af855b' : '#704328')).multiplyScalar(value)
       for (const k of [0.62, 0.62, 1.33]) {
         n.push(normal.x, normal.y, normal.z)
         c.push(tint.r * k, tint.g * k, tint.b * k)
@@ -294,12 +296,13 @@ export function createBear(): Rig {
         true,
       )
       groom(lower, 690, 0.048, true)
+      const nails = new THREE.InstancedMesh(nailShape, claw, 5)
       for (let toe = -2; toe <= 2; toe++) {
-        const nail = new THREE.Mesh(nailShape, claw)
-        nail.rotation.x = -1.85
-        nail.position.set(toe * 0.064, -0.584, -0.353 + toe * toe * 0.015)
-        joint.add(nail)
+        const placement = new THREE.Matrix4().makeRotationX(-1.85)
+        placement.setPosition(toe * 0.064, -0.584, -0.353 + toe * toe * 0.015)
+        nails.setMatrixAt(toe + 2, placement)
       }
+      joint.add(nails)
       body.add(shoulder)
       legs.push(shoulder)
     }

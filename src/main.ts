@@ -16,6 +16,7 @@ async function boot(): Promise<void> {
   const i18n = new I18n('en')
   const input = new Input(canvas)
   const audio = new Audio()
+  const audioReady = audio.preload()
   let game: Game | undefined
   let ui!: Ui
   let loop!: GameLoop
@@ -75,6 +76,7 @@ async function boot(): Promise<void> {
     track(import('./game/game')),
     track(import('./engine/renderer')),
     track(document.fonts.ready),
+    audioReady,
   ])
   if (firstRun) {
     save.update({ quality: suggestQuality() })
@@ -100,6 +102,11 @@ async function boot(): Promise<void> {
       import('./game/tuning'),
     ])
     await registerGameTuning(tuning)
+  }
+  const { preparePrey } = await import('./game/models')
+  for (const kind of ['deer', 'fawn', 'moose', 'rabbit', 'coyote', 'elk'] as const) {
+    preparePrey(kind)
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
   }
   const { waitForTerrain } = await import('./game/textures')
   await waitForTerrain((fraction) => ui.setBootProgress(0.46 + fraction * 0.54))

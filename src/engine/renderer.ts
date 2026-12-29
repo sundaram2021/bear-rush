@@ -3,11 +3,12 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { FrameBudget } from './frame-budget'
 import type { Quality } from './save'
 
 type Preset = { pixelRatio: number; shadows: boolean; shadowMap: number; bloom: boolean; antialias: boolean }
 export const QUALITY_PRESETS: Record<Quality, Preset> = {
-  low: { pixelRatio: .85, shadows: false, shadowMap: 512, bloom: false, antialias: false },
+  low: { pixelRatio: 0.85, shadows: false, shadowMap: 512, bloom: false, antialias: false },
   medium: { pixelRatio: 1.25, shadows: true, shadowMap: 1024, bloom: false, antialias: true },
   high: { pixelRatio: 2, shadows: true, shadowMap: 2048, bloom: true, antialias: true },
 }
@@ -28,11 +29,15 @@ export class Renderer {
   readonly gl: THREE.WebGLRenderer
   private composer?: EffectComposer
   private bloom?: UnrealBloomPass
+  private budget = new FrameBudget()
   private preset: Preset
   private scene?: THREE.Scene
   private camera?: THREE.PerspectiveCamera
 
-  constructor(readonly canvas: HTMLCanvasElement, quality: Quality) {
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    quality: Quality,
+  ) {
     this.preset = QUALITY_PRESETS[quality]
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: this.preset.antialias, powerPreference: 'high-performance' })
     this.gl.outputColorSpace = THREE.SRGBColorSpace
@@ -50,8 +55,8 @@ export class Renderer {
   applyQuality(quality: Quality): void {
     this.preset = QUALITY_PRESETS[quality]
     this.gl.shadowMap.enabled = this.preset.shadows
-    this.gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.preset.pixelRatio))
-    this.composer?.passes.forEach(pass => pass.dispose())
+    this.budget = new FrameBudget()
+    this.composer?.passes.forEach((pass) => pass.dispose())
     this.composer?.dispose()
     this.composer = undefined
     this.bloom = undefined
@@ -59,7 +64,7 @@ export class Renderer {
   }
 
   private ensureComposer(scene: THREE.Scene, camera: THREE.PerspectiveCamera): EffectComposer | undefined {
-    if (!this.preset.bloom) return undefined
+    if (!this.preset.bloom || this.budget.scale < 0.78) return undefined
     if (this.composer && this.scene === scene && this.camera === camera) return this.composer
     this.scene = scene
     this.camera = camera
@@ -73,9 +78,21 @@ export class Renderer {
     return this.composer
   }
 
+  private updateResolution(w: number, h: number) {
+    const native = Math.min(window.devicePixelRatio || 1, this.preset.pixelRatio)
+    const maxPixels = this.preset.bloom ? 3200000 : this.preset.shadows ? 2350000 : 1340000
+    const desired = Math.min(native, Math.sqrt(maxPixels / (w * h)))
+    const ratio = Math.max(Math.min(native, 0.55), desired * this.budget.scale)
+    if (Math.abs(this.gl.getPixelRatio() - ratio) > 0.001) {
+      this.gl.setPixelRatio(ratio)
+      this.composer?.setPixelRatio(ratio)
+    }
+  }
+
   resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
+    this.updateResolution(w, h)
     this.gl.setSize(w, h, false)
     this.composer?.setSize(w, h)
     if (this.camera) {
@@ -84,9 +101,10 @@ export class Renderer {
     }
   }
 
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, frameSeconds = 0): void {
     const w = this.canvas.clientWidth || window.innerWidth
     const h = this.canvas.clientHeight || window.innerHeight
+    if (this.budget.observe(frameSeconds)) this.updateResolution(w, h)
     if (Math.abs(camera.aspect - w / h) > 1e-3) {
       camera.aspect = w / h
       camera.updateProjectionMatrix()

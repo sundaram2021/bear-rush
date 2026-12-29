@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { atlas } from './alpine'
 import { Obstacles } from './obstacles'
 import { CONFIG } from './config'
 import { fbm, smoothstep } from './noise'
@@ -59,6 +60,10 @@ export class Terrain {
     return this.channel(z) + 0.16
   }
 
+  surfaceY(z: number): number {
+    return this.waterY(z) + 0.19
+  }
+
   isInRiver(x: number, z: number): boolean {
     return Math.abs(x - this.riverX(z)) <= CONFIG.world.riverWidth * 0.5
   }
@@ -88,6 +93,7 @@ export class Terrain {
     const step = size / n
     const positions = new Float32Array((n + 1) * (n + 1) * 3)
     const normals = new Float32Array((n + 1) * (n + 1) * 3)
+    const channel = new Float32Array((n + 1) * (n + 1))
     const colors = new Float32Array((n + 1) * (n + 1) * 3)
     const uvs = new Float32Array((n + 1) * (n + 1) * 2)
     const indices = new Uint32Array(n * n * 6)
@@ -108,9 +114,11 @@ export class Terrain {
     for (let iz = 0; iz <= n; iz += 1) {
       const localZ = iz * step
       const z = originZ + localZ
+      const river = this.riverX(z)
       for (let ix = 0; ix <= n; ix += 1) {
         const localX = ix * step
         const x = originX + localX
+        channel[vertex] = x - river
         const cell = (iz + 1) * row + ix + 1
         normal.set(heights[cell - 1] - heights[cell + 1], 2 * step, heights[cell - row] - heights[cell + row]).normalize()
         const ground = { height: heights[cell], normal, slope: Math.acos(normal.y) }
@@ -149,6 +157,7 @@ export class Terrain {
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
     geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    geometry.setAttribute('channel', new THREE.BufferAttribute(channel, 1))
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
     geometry.setIndex(new THREE.BufferAttribute(indices, 1))
     geometry.computeBoundingSphere()
@@ -180,7 +189,12 @@ export class Terrain {
       }
     }
     const material = new THREE.MeshStandardMaterial(parameters)
+    const meadow = atlas('duff'),
+      gravel = atlas('bed')
+    for (const t of [meadow, gravel]) if (t) t.wrapS = t.wrapT = THREE.MirroredRepeatWrapping
     material.onBeforeCompile = (shader) => {
+      shader.uniforms.duff = { value: meadow }
+      shader.uniforms.pebbles = { value: gravel }
       shader.uniforms.uSnowAmount = this.winter
       shader.uniforms.uSnowMap = { value: pbr?.snowDiffuse ?? groundTexture }
       shader.uniforms.uSnowNormalMap = { value: pbr?.snowNormal ?? groundTexture }
@@ -188,25 +202,34 @@ export class Terrain {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying float vGroundHeight;\nvarying float vGroundSteepness;\nvarying vec2 vTerrainUv;',
+          '#include <common>\nattribute float channel; varying float bankDistance; varying float vGroundHeight;\nvarying float vGroundSteepness;\nvarying vec2 vTerrainUv;',
         )
         .replace(
           '#include <begin_vertex>',
-          '#include <begin_vertex>\nvGroundHeight = position.y;\nvGroundSteepness = 1.0 - normalize(normal).y;\nvTerrainUv = uv;',
+          '#include <begin_vertex>\nbankDistance=channel; vGroundHeight = position.y;\nvGroundSteepness = 1.0 - normalize(normal).y;\nvTerrainUv = uv;',
         )
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform float uSnowAmount;\nuniform sampler2D uSnowMap;\nuniform sampler2D uSnowNormalMap;\nuniform float uSnowNormalScale;\nvarying float vGroundHeight;\nvarying float vGroundSteepness;\nvarying vec2 vTerrainUv;',
+          '#include <common>\nuniform sampler2D pebbles; uniform sampler2D duff; varying float bankDistance; uniform float uSnowAmount;\nuniform sampler2D uSnowMap;\nuniform sampler2D uSnowNormalMap;\nuniform float uSnowNormalScale;\nvarying float vGroundHeight;\nvarying float vGroundSteepness;\nvarying vec2 vTerrainUv;',
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
           float macro = texture2D(map, vTerrainUv * 0.19).g;
           diffuseColor.rgb *= mix(vec3(0.64, 0.82, 0.46), vec3(1.3, 1.1, 0.92), smoothstep(0.01, 0.20, macro));
+          float groundMask=(1.-smoothstep(.045,.31,vGroundSteepness))*(1.-smoothstep(7.,23.,vGroundHeight));
+          vec3 grass=texture2D(duff,vTerrainUv*2.98+macro*.078).rgb;
+          diffuseColor.rgb=mix(diffuseColor.rgb,grass*vec3(.77,.83,.7),groundMask*clamp(.5+1.4*macro,.58,.91));
+          float bank=abs(bankDistance);
+          float gravelMix=1.-smoothstep(3.86,5.7,bank+.79*macro);
+          float wet=1.-smoothstep(3.25,4.75,bank);
+          vec2 bedUv= vTerrainUv*4.8;
+          vec3 riverStone=texture2D(pebbles,bedUv).rgb;
+          diffuseColor.rgb=mix(diffuseColor.rgb,riverStone*(1.-wet*.22),gravelMix);
           float highSnow = smoothstep(9.0, 35.0, vGroundHeight + 12. * macro);
           float slopeSnow = 1.0 - smoothstep(0.28, 0.9, vGroundSteepness);
-          float snowCover = clamp(highSnow * 0.7 + uSnowAmount * 0.62, 0.0, 0.93) * slopeSnow;
+          float snowCover = clamp(highSnow * 0.7 + uSnowAmount * 0.62, 0.0, 0.93) * slopeSnow*(1.-wet);
           vec2 snowUv = vTerrainUv * 3.75;
           vec3 snowAlbedo = texture2D(uSnowMap, snowUv).rgb;
           diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, snowCover);`,
@@ -214,7 +237,7 @@ export class Terrain {
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          roughnessFactor = mix(roughnessFactor, 0.92, snowCover);`,
+          roughnessFactor = mix(roughnessFactor, 0.92, snowCover)-.56*wet;`,
         )
         .replace(
           '#include <normal_fragment_maps>',

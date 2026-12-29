@@ -101,9 +101,14 @@ export class Player {
     else this.staminaValue = Math.min(1, this.staminaValue + dt * CONFIG.player.sprintRecovery)
     const tunedSpeed = speedLimit * (CONFIG.player.moveSpeed / 6.6)
     const pace = this.stalkingValue ? CONFIG.player.stalkMultiplier : this.sprintingValue ? CONFIG.run.sprintMultiplier : 1
-    const waterDrag = this.wadingValue ? CONFIG.player.riverMoveMultiplier : 1
+    // Analog stalking already reduces input. Applying the land multiplier
+    // and water drag again would leave the bear slower than a fleeing salmon.
+    const fishing = this.wadingValue && this.stalkingValue
+    if (fishing) intent.multiplyScalar(1 / Math.max(0.43, Math.min(1, movementStrength)))
     const limit = this.wadingValue
-      ? Math.min(CONFIG.player.riverMaxSpeed, tunedSpeed * pace * waterDrag)
+      ? fishing
+        ? CONFIG.hunt.fishStrikeMaxSpeed * 0.93
+        : Math.min(CONFIG.player.riverMaxSpeed, tunedSpeed * CONFIG.player.riverMoveMultiplier)
       : Math.min(CONFIG.run.maxSpeed * 1.12, tunedSpeed * pace)
     const goal = intent.multiplyScalar(limit * slopeControl)
     const response = this.pouncing ? 1.4 : moving ? CONFIG.player.acceleration : CONFIG.player.acceleration * 0.48

@@ -60,6 +60,7 @@ export class Game {
   private recoveryTimer = 0
   private invulnerabilityTimer = 0
   private pantTimer = 0
+  private riverMixTimer = 0
   private cameraShake = 0
   private cameraYaw = 0
   private cameraPitch = CONFIG.camera.pitch
@@ -156,6 +157,7 @@ export class Game {
     this.input.reset()
     this.audio.unlock()
     this.audio.startForest()
+    this.riverMixTimer = 0
     this.hooks.hint(tutorial ? 'move' : null)
   }
 
@@ -170,6 +172,7 @@ export class Game {
     this.mode = 'playing'
     this.audio.unlock()
     this.audio.resumeForest()
+    this.riverMixTimer = 0
     this.input.endFrame()
   }
 
@@ -306,16 +309,24 @@ export class Game {
 
   render(_alpha: number, frameSeconds: number): void {
     if (this.mode !== 'playing') return
+    this.riverMixTimer -= frameSeconds
+    if (this.riverMixTimer <= 0) {
+      const { x, z } = this.player.position
+      this.audio.updateRiver(this.world.terrain.riverX(z) - x, this.cameraYaw)
+      this.riverMixTimer = 0.075
+    }
     this.time += frameSeconds
+    this.world.setWake(this.player.position, this.speed, this.player.wading)
+    this.food.writeRipples(this.world.fishRipples)
     this.world.update(frameSeconds, this.player.position)
     this.fx.update(frameSeconds)
     this.setCamera(false, frameSeconds)
-    this.renderer.render(this.world.scene, this.camera)
+    this.renderer.render(this.world.scene, this.camera, frameSeconds)
   }
 
   private playFootfalls(): void {
     const count = this.player.consumeFootfalls()
-    if (this.player.speed < 0.8) return
+    if (!count || this.player.speed < 0.8) return
     const sample = this.world.terrain.sample(this.player.position.x, this.player.position.z)
     if (count && (this.player.wading || this.world.weatherIntensity > 0.65)) {
       const foot = this.player.position.clone()
@@ -327,7 +338,8 @@ export class Game {
       : sample.snowMask + this.world.weatherIntensity > 0.94
         ? 'snow-step'
         : 'footstep'
-    for (let i = 0; i < Math.min(count, 2); i += 1) this.audio.play(sound)
+    for (let i = 0; i < Math.min(count, 2); i += 1)
+      this.audio.play(sound, this.player.stalking ? 0.08 : this.player.speed / 9)
   }
 
   private collectFood(kind: keyof typeof FOOD_LABELS, at: THREE.Vector3): void {
@@ -402,7 +414,7 @@ export class Game {
       const kind = FOOD_KINDS[this.foodCursor++ % FOOD_KINDS.length]
       if (!present.has(kind)) return kind
     }
-    return 'honey'
+    return this.food.kinds.filter((kind) => kind === 'salmon').length < 3 ? 'salmon' : 'honey'
   }
 
   private findHazardPoint(): THREE.Vector3 | null {
