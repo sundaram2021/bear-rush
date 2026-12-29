@@ -1,4 +1,6 @@
 import * as THREE from 'three'
+import { Strike } from './strike'
+import type { HuntTarget } from './food'
 import { CONFIG } from './config'
 import { createBear, type AnimalRig } from './models'
 import type { World } from './world'
@@ -12,7 +14,7 @@ export class Player {
   private requestTimer = 0
   private pounceTimer = 0
   private pounceCooldown = 0
-  private captureTimer = 0
+  strike?: Strike
   private hitTimer = 0
   private gait = 0
   private strideBlend = 0
@@ -23,6 +25,7 @@ export class Player {
   private staminaValue = 1
   private spent = false
   private slopePitch = 0
+  private baseLean = 0
   private sprintingValue = false
   private stalkingValue = false
   private wadingValue = false
@@ -82,7 +85,11 @@ export class Player {
   ): boolean {
     this.pounceCooldown = Math.max(0, this.pounceCooldown - dt)
     this.pounceTimer = Math.max(0, this.pounceTimer - dt)
-    this.captureTimer = Math.max(0, this.captureTimer - dt)
+    const attack = this.strike
+    if (attack) {
+      attack.age += dt
+      if (attack.finished) this.cancelStrike()
+    }
     this.hitTimer = Math.max(0, this.hitTimer - dt)
     const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw))
     const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw))
@@ -107,7 +114,7 @@ export class Player {
     if (fishing) intent.multiplyScalar(1 / Math.max(0.43, Math.min(1, movementStrength)))
     const limit = this.wadingValue
       ? fishing
-        ? CONFIG.hunt.fishStrikeMaxSpeed * 0.93
+        ? CONFIG.hunt.fishStalkSpeed * 0.93
         : Math.min(CONFIG.player.riverMaxSpeed, tunedSpeed * CONFIG.player.riverMoveMultiplier)
       : Math.min(CONFIG.run.maxSpeed * 1.12, tunedSpeed * pace)
     const goal = intent.multiplyScalar(limit * slopeControl)
@@ -144,6 +151,10 @@ export class Player {
       this.pounceCooldown = CONFIG.player.pounceCooldown
       pounceStarted = true
     }
+    if (this.strike) {
+      if (!this.strike.landed) this.strike.steer(this.position, this.velocity, this.root, dt)
+      else if (this.strike.age - this.strike.hitAt < 0.1) this.velocity.multiplyScalar(0.32)
+    }
     const originX = this.position.x,
       originZ = this.position.z
     this.position.x += this.velocity.x * dt
@@ -158,7 +169,7 @@ export class Player {
     this.wadingValue = this.world.terrain.isInRiver(this.position.x, this.position.z)
     this.root.position.copy(this.position)
     this.speedValue = Math.hypot(this.velocity.x, this.velocity.z)
-    if (this.speedValue > 0.16) {
+    if (this.speedValue > 0.16 && !this.strike) {
       const wantedYaw = Math.atan2(-this.velocity.x, -this.velocity.z)
       const offset = wantedYaw - this.root.rotation.y
       this.root.rotation.y += Math.atan2(Math.sin(offset), Math.cos(offset)) * (1 - Math.exp(-9.8 * slopeControl * dt))
@@ -170,7 +181,8 @@ export class Player {
     shadow.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, localNormal)
     shadow.visible = !this.wadingValue
     const sideLean = THREE.MathUtils.clamp(x * this.speedValue * 0.014 + localNormal.x * 0.66, -0.25, 0.25)
-    this.rig.body.rotation.z = THREE.MathUtils.damp(this.rig.body.rotation.z, -sideLean, 4.4, dt)
+    this.baseLean = THREE.MathUtils.damp(this.baseLean, -sideLean, 4.4, dt)
+    this.rig.body.rotation.z = this.baseLean
     if (this.world.terrain.isSafeSurface(this.position.x, this.position.z)) this.lastSafe.copy(this.position)
     return pounceStarted
   }
@@ -214,14 +226,16 @@ export class Player {
     })
     const bounce = Math.sin(this.gait * (gait === 'gallop' ? 1 : 2)) * this.strideBlend
     const impact = this.pounceTimer > 0 ? Math.sin((1 - this.pounceTimer / CONFIG.player.pounceDuration) * Math.PI) : 0
-    const captureProgress = 1 - this.captureTimer / 0.62
-    const captureDip = this.captureTimer > 0 ? Math.sin(captureProgress * Math.PI) : 0
     this.rig.body.position.y = Math.sin(time * 1.1) * 0.012 + bounce * (gait === 'gallop' ? 0.11 : 0.045) + impact * 0.36
-    this.rig.body.rotation.x = this.slopePitch - captureDip * 0.23 - impact * 0.12 + bounce * 0.037
-    this.rig.head.rotation.x =
-      -this.rig.body.rotation.x * 0.48 + Math.sin(this.gait * 0.5) * moving * 0.035 - impact * 0.1 - captureDip * 0.12
+    this.rig.body.rotation.x = this.slopePitch - impact * 0.12 + bounce * 0.037
+    this.rig.head.rotation.x = -this.rig.body.rotation.x * 0.48 + Math.sin(this.gait * 0.5) * moving * 0.035 - impact * 0.1
     this.rig.head.rotation.y = Math.sin(time * 0.85) * (1 - moving) * 0.12
     this.rig.head.rotation.z = Math.sin(this.gait * 0.5 + 1) * moving * 0.024
+    if (this.rig.jaw) this.rig.jaw.rotation.x = 0
+    if (this.strike) {
+      this.rig.body.rotation.z = this.baseLean
+      this.strike.pose(this.rig)
+    }
     if (this.hitTimer > 0) {
       const blink = Math.floor(time * 13) % 2 === 0
       this.root.visible = blink
@@ -237,17 +251,31 @@ export class Player {
   }
 
   hit(): void {
+    this.cancelStrike()
     this.hitTimer = 0.68
   }
 
+  beginStrike(target: HuntTarget): void {
+    this.cancelStrike()
+    this.strike = new Strike(target, this.position, this.root.rotation.y)
+    this.requestTimer = this.pounceTimer = 0
+    this.pounceCooldown = CONFIG.player.pounceCooldown
+  }
+
   capture(): void {
-    this.pounceTimer = 0
-    this.captureTimer = 0.62
+    this.strike?.connect(this.rig)
     this.velocity.multiplyScalar(0.24)
     this.speedValue = this.velocity.length()
   }
 
+  private cancelStrike(): void {
+    this.strike?.clear()
+    this.strike = undefined
+    if (this.rig.jaw) this.rig.jaw.rotation.x = 0
+  }
+
   respawn(): void {
+    this.cancelStrike()
     this.position.copy(this.lastSafe)
     this.root.position.copy(this.position)
     this.velocity.set(0, 0, 0)
@@ -279,7 +307,8 @@ export class Player {
     this.requestTimer = 0
     this.pounceTimer = 0
     this.pounceCooldown = 0
-    this.captureTimer = 0
+    this.cancelStrike()
+    this.baseLean = 0
     this.hitTimer = 0
     this.gait = 0
     this.lastFootCycle.fill(-1)

@@ -31,6 +31,7 @@ export type MapSnapshot = {
   riverLogs: RiverMarker[]
   inRiver: boolean
   huntReady: keyof typeof FOOD_LABELS | null
+  striking: boolean
 }
 export type GameHooks = {
   popup(text: string, screen: { x: number; y: number }, kind: 'score' | 'hurt'): void
@@ -59,6 +60,7 @@ export class Game {
   private tutorialTimer = 0
   private recoveryTimer = 0
   private invulnerabilityTimer = 0
+  private huntBuffer = 0
   private pantTimer = 0
   private riverMixTimer = 0
   private cameraShake = 0
@@ -92,7 +94,11 @@ export class Game {
   get mapSnapshot(): MapSnapshot {
     const wind = this.world.windVector()
     const p = this.player
-    const target = this.food.lead(p.position, p.forward, this.cameraYaw)
+    const strike = p.strike
+    const striking = !!strike && !strike.landed && strike.age <= strike.deadline
+    const finishing = strike?.landed && p.cooldown > 0
+    const focus = striking ? strike.target : this.food.target(p.position, this.cameraYaw, this.world.terrain)
+    const target = finishing ? null : this.food.lead(p.position, this.cameraYaw, focus)
     let lead = null
     if (target) {
       const delta = target.position.clone().sub(p.position)
@@ -129,7 +135,8 @@ export class Game {
       tracks: this.food.tracks(this.player.position),
       riverLogs: this.riverHazards.markers(),
       inRiver: this.world.terrain.isInRiver(this.player.position.x, this.player.position.z),
-      huntReady: this.food.huntOpportunity(this.player.position),
+      huntReady: p.cooldown === 0 && this.recoveryTimer <= 0 ? (focus?.kind ?? null) : null,
+      striking,
     }
   }
 
@@ -148,6 +155,7 @@ export class Game {
     this.tutorialTimer = tutorial ? 15 : 0
     this.recoveryTimer = 0
     this.invulnerabilityTimer = 0
+    this.huntBuffer = 0
     this.pantTimer = 0
     this.cameraYaw = 0
     this.cameraPitch = CONFIG.camera.pitch
@@ -163,6 +171,7 @@ export class Game {
 
   pause(): void {
     if (this.mode !== 'playing') return
+    this.huntBuffer = 0
     this.mode = 'paused'
     this.audio.pauseForest()
   }
@@ -207,7 +216,24 @@ export class Game {
       return
     }
 
-    const catchPressed = this.input.consume('catch')
+    // Act immediately on the highlighted target. Allow a slightly early tap
+    // when closing the gap or finishing the previous attack.
+    if (this.input.consume('catch') && this.player.cooldown <= 0.14) this.huntBuffer = 0.16
+    let freePounce = false
+    if (this.huntBuffer > 0 && !this.player.cooldown) {
+      const lock = this.food.target(this.player.position, this.cameraYaw, this.world.terrain)
+      if (lock) {
+        this.huntBuffer = 0
+        this.player.beginStrike(lock)
+        this.audio.play(lock.kind === 'salmon' ? 'water-step' : 'hunt')
+      } else {
+        this.huntBuffer = Math.max(0, this.huntBuffer - dt)
+        if (!this.huntBuffer) {
+          freePounce = !this.player.wading && !!(this.input.move.x || this.input.move.y)
+          if (!freePounce) this.hooks.popup('Move closer', this.project(this.player.position), 'hurt')
+        }
+      }
+    }
     const previousPosition = this.player.position.clone()
     const pounceStarted = this.player.step(
       dt,
@@ -216,7 +242,7 @@ export class Game {
       this.speedLimit,
       this.input.held('sprint'),
       this.cameraYaw,
-      catchPressed,
+      freePounce,
       this.input.held('stalk'),
     )
     this.pantTimer -= dt
@@ -244,19 +270,25 @@ export class Game {
     this.hazards.step(dt, this.world.terrain, this.player.position)
     this.run = tick(this.run, dt, this.player.speed)
 
-    const contact = this.food.collectNearby(
-      this.player.position,
-      this.player.pouncing,
-      this.player.forward,
-      this.player.speed,
-      previousPosition,
-      catchPressed && this.player.wading,
-    )
-    if (contact) this.collectFood(contact.kind, contact.position)
-    const missed = this.food.consumeMissedHunt()
-    if (missed) {
+    const honey = this.food.forage(previousPosition, this.player.position)
+    if (honey) this.collectFood(honey.kind, honey.position)
+    const strike = this.player.strike
+    if (strike?.canConnect) {
+      const contact = this.food.strike(
+        strike.target,
+        previousPosition,
+        this.player.position,
+        this.world.terrain,
+        strike.previous,
+      )
+      if (contact) {
+        this.player.capture()
+        this.collectFood(contact.kind, contact.position)
+        if (!this.reducedMotion) this.cameraShake = strike.fish ? 0.23 : 0.4
+      }
+    } else if (strike && !strike.landed && strike.age > strike.deadline && strike.age - dt <= strike.deadline) {
       this.audio.play('hunt-miss')
-      this.hooks.popup('Missed · stay on the trail', this.project(this.player.position), 'hurt')
+      this.hooks.popup('Missed · close in', this.project(this.player.position), 'hurt')
     }
 
     this.nextFood -= dt
@@ -346,11 +378,11 @@ export class Game {
     const result = eatFood(this.run, kind)
     this.run = result.state
     this.player.feed(kind === 'honey' ? 0.65 : kind === 'salmon' ? 0.45 : 0.32)
-    if (kind !== 'honey' && kind !== 'salmon') this.player.capture()
     this.audio.play(kind === 'honey' ? 'forage' : kind === 'salmon' ? 'fish-catch' : 'bear-catch')
     if (kind !== 'honey') this.audio.play('bear-grunt')
-    const color = kind === 'honey' ? '#e6b84e' : kind === 'salmon' ? '#e88c68' : '#c9a87b'
-    this.fx.burst(at, color, kind === 'honey' ? 12 : 18, 3.3)
+    if (kind === 'honey') this.fx.burst(at, '#e6b84e', 12, 3.3)
+    else if (kind === 'salmon') this.fx.burst(at, '#c7f1fa', 24, 4.1)
+    else this.fx.puff(at, 0.75)
     this.hooks.popup(
       `+${result.points - result.bonus} · ${FOOD_LABELS[kind].toUpperCase()}${result.bonus ? ' · VARIETY +' + result.bonus : ''}`,
       this.project(at),
@@ -374,6 +406,7 @@ export class Game {
     const result = applyDamage(this.run, hazardDamage, reason)
     if (result.healthLost <= 0) return
     this.run = result.state
+    this.huntBuffer = 0
     this.player.hit()
     if (reason === 'fall') this.player.root.position.y = at.y - 1.1
     this.invulnerabilityTimer = CONFIG.run.invulnerabilitySeconds
@@ -440,17 +473,21 @@ export class Game {
       this.camera.updateProjectionMatrix()
     }
     const p = this.player.position
-    const distance = CONFIG.camera.distance + (this.camera.aspect < 0.8 ? 1.15 : 0)
-    const backX = Math.sin(this.cameraYaw) * distance
-    const backZ = Math.cos(this.cameraYaw) * distance
+    const strike = this.player.strike
+    const weight = this.reducedMotion ? 0 : (strike?.cameraWeight ?? 0)
+    const distance = CONFIG.camera.distance + (this.camera.aspect < 0.8 ? 1.15 : 0) - (strike?.fish ? 1.4 * weight : 0)
+    const shoulder = (strike?.side ?? 1) * weight * (strike?.fish ? 3.6 : 1.7)
+    const backX = Math.sin(this.cameraYaw) * distance + Math.cos(this.cameraYaw) * shoulder
+    const backZ = Math.cos(this.cameraYaw) * distance - Math.sin(this.cameraYaw) * shoulder
     const height = CONFIG.camera.height + Math.sin(this.cameraPitch) * 2.5
-    const wanted = new THREE.Vector3(p.x + backX, p.y + height, p.z + backZ)
+    const wanted = new THREE.Vector3(p.x + backX, p.y + height + weight * 0.48, p.z + backZ)
     wanted.y = Math.max(wanted.y, this.world.terrain.heightAt(wanted.x, wanted.z) + 0.9)
     if (snap) this.camera.position.copy(wanted)
     else this.camera.position.lerp(wanted, 1 - Math.exp(-CONFIG.camera.follow * dt))
-    const aimX = p.x - Math.sin(this.cameraYaw) * 3.4
-    const aimZ = p.z - Math.cos(this.cameraYaw) * 3.4
-    this.camera.lookAt(aimX, p.y + 1.68, aimZ)
+    const ahead = 3.4 - (strike?.fish ? 2.3 * weight : 0)
+    const aimX = p.x - Math.sin(this.cameraYaw) * ahead
+    const aimZ = p.z - Math.cos(this.cameraYaw) * ahead
+    this.camera.lookAt(aimX, p.y + 1.68 - weight * (strike?.fish ? 0.78 : 0.44), aimZ)
     if (this.cameraShake > 0 && !this.reducedMotion) {
       const s = this.cameraShake * this.cameraShake * 0.19
       this.camera.position.x += Math.sin(this.time * 48) * s

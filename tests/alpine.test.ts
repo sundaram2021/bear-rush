@@ -73,12 +73,14 @@ describe('movement and hunting', () => {
     expect(bear.pouncing).toBe(true)
   })
 
-  it('cannot catch a fish behind the bear just by moving forward', () => {
+  it('turns to a fish behind the bear only on an explicit strike', () => {
     const field = new FoodField()
     const x = terrain.riverX(0)
     const start = new THREE.Vector3(x, terrain.waterY(0), 0)
     field.spawn('salmon', start.clone().setZ(1), terrain)
-    expect(field.collectNearby(start.clone().setZ(-0.2), false, new THREE.Vector3(0, 0, -1), 1, start, true)).toBeNull()
+    expect(field.forage(start, start.clone().setZ(-0.2))).toBeNull()
+    const fish = field.target(start, 0, terrain)!
+    expect(field.strike(fish, start, start, terrain)?.kind).toBe('salmon')
   })
 
   it('runs the opening route and finishes the first chase without teleporting or modifying prey stamina', () => {
@@ -95,12 +97,17 @@ describe('movement and hunting', () => {
       const dx = prey.position.x - before.x,
         dz = prey.position.z - before.z
       const yaw = run.tally.honey ? Math.atan2(-dx, -dz) : 0
-      const pounce = field.huntOpportunity(before) === 'fawn' && Math.hypot(dx, dz) < 6.5
-      bear.step(dt, 0, 1, speedCap(run.elapsed), true, yaw, pounce)
+      const lock = field.target(before, yaw, terrain)
+      if (run.tally.honey && bear.cooldown === 0 && lock?.kind === 'fawn') bear.beginStrike(lock)
+      bear.step(dt, 0, 1, speedCap(run.elapsed), true, yaw, false)
       field.step(dt, bear.position, terrain, wind, bear.speed, bear.stalking, bear.forward)
       run = tick(run, dt, bear.speed)
-      if (i === 0) expect(field.lead(bear.position, bear.forward, 0)?.kind).toBe('honey')
-      const food = field.collectNearby(bear.position, bear.pouncing, bear.forward, bear.speed, before)
+      if (i === 0) expect(field.lead(bear.position, 0)?.kind).toBe('honey')
+      const a = bear.strike
+      const food =
+        field.forage(before, bear.position) ??
+        (a?.canConnect ? field.strike(a.target, before, bear.position, terrain, a.previous) : null)
+      if (food && food.kind !== 'honey') bear.capture()
       if (food) {
         run = eatFood(run, food.kind).state
         bear.feed(food.kind === 'honey' ? 0.65 : 0.32)

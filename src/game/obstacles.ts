@@ -22,6 +22,31 @@ export class Obstacles {
       }
   }
 
+  /** Check the short segment to a proposed strike, including cells across a tile seam. */
+  blocks(a: Vector3, b: Vector3): boolean {
+    const dx = b.x - a.x,
+      dz = b.z - a.z
+    const lengthSq = dx * dx + dz * dz
+    if (lengthSq < 1e-6) return false
+    const margin = 3
+    const left = Math.floor((Math.min(a.x, b.x) - margin) / SIZE),
+      right = Math.floor((Math.max(a.x, b.x) + margin) / SIZE)
+    const bottom = Math.floor((Math.min(a.z, b.z) - margin) / SIZE),
+      top = Math.floor((Math.max(a.z, b.z) + margin) / SIZE)
+    for (let x = left; x <= right; x++)
+      for (let z = bottom; z <= top; z++) {
+        const cell = this.cells.get(`${x},${z}`)
+        if (!cell) continue
+        for (const obstacle of cell) {
+          const ox = obstacle.x - a.x,
+            oz = obstacle.z - a.z
+          const t = (ox * dx + oz * dz) / lengthSq
+          if (t > 0 && t < 1 && (ox - t * dx) ** 2 + (oz - t * dz) ** 2 < (obstacle.radius + 0.1) ** 2) return true
+        }
+      }
+    return false
+  }
+
   // Project penetration onto the boundary, retaining tangential motion.
   resolve(point: Vector3, padding: number): void {
     const cx = Math.floor(point.x / SIZE),

@@ -580,6 +580,28 @@ footer svg {
   border-color: var(--gold);
   color: var(--gold);
 }
+.lead.ready,
+.hunt-opportunity.ready,
+.touch .hunt-button.ready {
+  color: #09231b;
+  text-shadow: none;
+  background: #a5f5c7;
+  border-color: #effff4;
+  box-shadow: 0 2px 9px #041e1c66;
+}
+.lead.ready span:nth-child(2) {
+  color: #154c36;
+}
+.lead.ready:after {
+  background: #a5f5c7;
+  border-color: #06291c;
+  width: 12px;
+  height: 12px;
+  box-shadow: 0 0 0 2px #edfff4;
+}
+.lead.ready i {
+  display: none;
+}
 .touch .sprint-button {
   right: 114px;
   bottom: 24px;

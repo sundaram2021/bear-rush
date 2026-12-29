@@ -40,7 +40,7 @@ describe('river', () => {
     expect(waves.filter((w) => w.z > 0)).toHaveLength(3)
     const strike = field.group.children[0].position.clone()
     strike.z += 1
-    expect(field.collectNearby(strike, false, new Vector3(0, 0, -1), 1, strike, true)?.kind).toBe('salmon')
+    expect(field.strike(field.target(strike, 0, terrain)!, strike, strike, terrain)?.kind).toBe('salmon')
     field.writeRipples(waves)
     expect(waves.filter((w) => w.z > 0)).toHaveLength(2)
     field.reset()

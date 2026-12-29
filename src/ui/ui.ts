@@ -106,17 +106,20 @@ export class Ui {
     this.root
       .querySelector<HTMLElement>('.hurt-vignette')
       ?.classList.toggle('is-critical', health <= 25 && run.phase === 'playing')
-    this.updateLead(map, speed)
+    this.updateLead(map)
     const mapCanvas = this.root.querySelector<HTMLCanvasElement>('.minimap')
     const mapLabel = `${this.i18n.t('hud.map.label')} ${this.i18n.t('hud.map.wind')}`
     if (mapCanvas?.getAttribute('aria-label') !== mapLabel) mapCanvas?.setAttribute('aria-label', mapLabel)
     this.minimap.draw(map)
   }
 
-  private updateLead(map: MapSnapshot, speed: number): void {
+  private updateLead(map: MapSnapshot): void {
     const lead = map.lead
     const marker = this.root.querySelector<HTMLElement>('.lead')!
     marker.hidden = !lead
+    const ready = !!map.huntReady
+    marker.classList.toggle('ready', ready)
+    this.root.querySelector('.hunt-button')?.classList.toggle('ready', ready)
     let prompt = ''
     const key = this.input.method === 'touch' ? 'Hunt' : this.input.method === 'gamepad' ? 'A' : 'Space'
     if (lead) {
@@ -129,37 +132,25 @@ export class Ui {
       this.set('target', FOOD_LABELS[kind])
       this.set('range', `${Math.ceil(distance)} m`)
       marker.style.setProperty('--fatigue', String(lead.fatigue))
-      if (kind === 'salmon' && distance < 8) {
-        prompt = !map.inRiver
-          ? 'Wade into the river'
-          : speed > CONFIG.hunt.fishStrikeMaxSpeed
-            ? 'Slow down to fish'
-            : distance > CONFIG.hunt.fishStrikeRange || !lead.aligned
-              ? 'Approach the salmon'
-              : `${key} · Strike`
-      } else if (kind !== 'honey' && kind !== 'salmon') {
-        if (state === 'alert') prompt = 'Spotted · give chase'
-        if (state === 'fleeing') prompt = 'Keep up the chase'
-        if (state === 'exhausted') {
-          const range = CONFIG.hunt.captureRadius[kind] + speed * CONFIG.player.pounceDuration * 0.8
-          prompt =
-            map.cooldown > 0
-              ? `Pounce in ${map.cooldown.toFixed(1)} s`
-              : !lead.aligned || distance > range
-                ? 'Winded · close in'
-                : speed < CONFIG.player.pounceStartSpeed
-                  ? 'Run to pounce'
-                  : `${key} · Pounce now`
-        }
+      if (ready) prompt = `${key} · ${kind === 'salmon' ? 'Catch' : 'Attack'} ${FOOD_LABELS[kind]}`
+      else if (map.striking) prompt = kind === 'salmon' ? 'Fishing…' : 'Attacking…'
+      else if (kind !== 'honey') {
+        if (map.cooldown > 0 && distance < 8) prompt = `Ready in ${map.cooldown.toFixed(1)} s`
+        else if (distance < 10) prompt = 'Move closer'
+        else if (state === 'fleeing') prompt = 'Keep up the chase'
+        else if (state === 'alert') prompt = 'Spotted · give chase'
       }
     }
     if (!prompt && map.inRiver) prompt = this.i18n.t('hud.riverWarning')
-    if (map.warning)
+    const danger = map.warning && !ready && !map.striking
+    if (danger && map.warning)
       prompt = { fall: 'Trench nearby', trap: 'Trap ahead', poison: 'Poison ahead', 'river-log': 'Driftwood ahead' }[
         map.warning
       ]
     this.set('hunt-ready', prompt)
-    this.root.querySelector('.hunt-opportunity')!.classList.toggle('danger', !!map.warning)
+    const opportunity = this.root.querySelector('.hunt-opportunity')!
+    opportunity.classList.toggle('danger', !!danger)
+    opportunity.classList.toggle('ready', ready)
   }
 
   popup(text: string, at: { x: number; y: number }, kind: 'score' | 'hurt'): void {

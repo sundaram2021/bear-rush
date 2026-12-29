@@ -68,6 +68,54 @@ const state = page => page.evaluate(() => {
   }
 })
 
+// Stage a nearby healthy animal. Freeze the simulation until the real input
+// arrives so the target cannot run away while the browser driver waits for a frame.
+async function hunt(page, kind, method) {
+  stage = method + ' hunting ' + kind
+  const previous = await page.evaluate(kind => {
+    const { game: g, input } = window.__game
+    g.player.reset()
+    g.food.reset()
+    g.hazards.reset()
+    g.recoveryTimer = g.huntBuffer = g.cameraYaw = 0
+    const t = g.world.terrain
+    const p = g.player.position
+    if (kind === 'salmon') {
+      const x = t.riverX(0)
+      p.set(x, t.heightAt(x, -2.9), -2.9)
+      g.food.spawn(kind, p.clone().setZ(0), t)
+    } else {
+      g.food.spawn(kind, p.clone().setX(p.x + 3.6), t)
+    }
+    g.player.root.position.copy(p)
+    g.setCamera(true)
+    const step = g.step.bind(g)
+    g.step = dt => {
+      if (!input.pressed('catch')) return
+      g.step = step
+      step(dt)
+    }
+    return g.run.tally[kind]
+  }, kind)
+  await page.waitForFunction(kind => {
+    const marker = document.querySelector('.lead.ready [data-slot="target"]')
+    return marker?.textContent.toLowerCase() === kind && document.querySelector('.hunt-opportunity.ready')
+  }, kind, { timeout: 15000 })
+  if (method === 'touch') await page.tap('.hunt-button.ready')
+  else if (method === 'mouse') await page.mouse.click(680, 410)
+  else if (method === 'gamepad') {
+    await page.evaluate(() => {
+      const pad = { connected: true, axes: [0, 0, 0, 0], buttons: [{ pressed: true }] }
+      Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
+    })
+  } else await page.keyboard.press(method)
+  await page.waitForFunction(({ kind, previous }) => {
+    const g = window.__game.game
+    return g.run.tally[kind] === previous + 1 && !g.player.strike
+  }, { kind, previous }, { timeout: 20000 })
+  if (method === 'gamepad') await page.evaluate(() => { delete navigator.getGamepads })
+}
+
 try {
   await waitForServer()
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader'] })
@@ -177,36 +225,18 @@ try {
   const hunted = await state(page)
   if (hunted.run.tally.honey !== 1 || hunted.run.score < 180) throw new Error(`pounce did not collect honey: ${JSON.stringify(hunted.run)}`)
 
+  await hunt(page, 'deer', 'Space')
+  await hunt(page, 'salmon', 'mouse')
+  await hunt(page, 'rabbit', 'KeyE')
+  await hunt(page, 'elk', 'gamepad')
   stage = 'sampled audio'
   await page.evaluate(() => {
     const { audio } = window.__game.game
-    audio.play('fish-catch')
     if (audio.ctx.state !== 'running' || !audio.river?.source.loop) throw new Error('River audio is not active')
     for (const clip of ['river.mp3', 'paws.mp3', 'pounce.mp3', 'splash.mp3']) {
       if (!window.heard.includes(clip)) throw new Error('Missing sound effect ' + clip)
     }
   })
-  stage = 'readying controlled early-pounce case'
-  const deerBefore = await page.evaluate(() => {
-    const { game } = window.__game
-    game.player.reset()
-    const point = game.player.position.clone().addScaledVector(game.player.forward, 1.5)
-    point.y = game.world.terrain.heightAt(point.x, point.z)
-    game.food.spawn('deer', point, game.world.terrain)
-    return game.food.kinds.filter(kind => kind === 'deer').length - 1
-  })
-  stage = 'healthy prey early pounce'
-  await page.keyboard.down('KeyW')
-  await page.waitForFunction(() => window.__game.game.speed > 3.2, null, {timeout:15000})
-  stage += ' with momentum'
-  await page.keyboard.down('Space')
-  await page.waitForFunction(() => window.__game.game.player.pounceCooldown > 0, null, { timeout: 15_000, polling: 100 })
-  await page.keyboard.up('Space')
-  await page.waitForFunction(() => window.__game.game.player.pounceTimer <= 0, null, { timeout: 15_000, polling: 100 })
-  await page.keyboard.up('KeyW')
-  const earlyPounce = await state(page)
-  const deerAfter = await page.evaluate(() => window.__game.game.food.kinds.filter(kind => kind === 'deer').length)
-  if (earlyPounce.run.tally.deer !== 0 || deerAfter <= deerBefore) throw new Error('healthy wildlife was scored by an early pounce')
 
   stage = 'pause and settings'
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('game:pause')))
@@ -291,6 +321,8 @@ try {
     await phonePage.waitForFunction(action=>!window.__game.input.held(action),action,{timeout:15000})
     await cdp.detach()
   }
+  await hunt(phonePage, 'deer', 'touch')
+  await hunt(phonePage, 'salmon', 'touch')
   stage = "finish a live hunt"
   await phonePage.tap(".hud-pause")
   await phonePage.tap('[data-action="finish"]')
@@ -301,7 +333,7 @@ try {
   if (errors.length) throw new Error(`browser errors:\n  ${errors.join('\n  ')}`)
   await browser.close()
   cleanup()
-  console.log('smoke: OK — endless map/wind/tracks, eight initial species, wading log pool and river-only damage, desktop/touch stalking, food pounce, river strike rules, percentage-health game over, land hazards, local save and pause/settings')
+  console.log('smoke: OK — endless map/wind/tracks, eight initial species, wading log pool and river-only damage, desktop/touch stalking, Space/E, click, emulated gamepad and touch attacks, auto-targeting, salmon catches, sound playback, percentage-health game over, land hazards, local save and pause/settings')
 } catch (error) {
   if (currentPage) console.error(await state(currentPage).catch(()=>'State unavailable'))
   await fail(error?.message ?? String(error))

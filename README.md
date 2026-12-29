@@ -8,7 +8,11 @@ A third-person, endless mountain hunt built with Three.js, TypeScript and WebGL 
 
 ## First hunt
 
-Start by following the honey marker straight ahead. Walk into the comb, then follow a land animal. Keep it in front of you and stay close to fill the amber pursuit bar. When it tires, close the gap, run and pounce. Salmon swim upstream in groups of up to three and dart downstream when startled. Wade into the river, stalk to get closer, face a fish and strike within 2.55 m at 2.4 m/s or slower. Each fish scores separately.
+Walk into the honeycomb straight ahead. Then get close to an animal. **When the marker turns green, press Space, click or tap Hunt once.** The bear turns toward the marked animal and takes a short lunge. You can attack from a standstill or mid-sprint.
+
+- Land animals come into reach at **5.8 m**. The amber bar shows how tired the animal is. You can attack even when the bar is empty.
+- Salmon come into reach at **4.2 m**. Follow the ripples and use the same button from the bank or in the water. The bear dips down, catches the salmon and lifts it in its jaws.
+- If two animals are close, point the camera toward the one you want. Check the green label before pressing. Trees, boulders and trenches can block a strike.
 
 The north-up map shows recent sightings. The blue arrow shows where your scent travels. Approach with the wind blowing **toward you**. Amber bars mark floating logs. Avoid poisonous mushrooms, traps and trench edges. At zero health the run ends. Use **Pause → Finish hunt** to record a healthy run.
 
@@ -18,7 +22,7 @@ The north-up map shows recent sightings. The blue arrow shows where your scent t
 | Look | Mouse, or right-drag if pointer lock is unavailable | Drag on the right | Right stick |
 | Stalk | Ctrl while moving | Light stick input | Light stick input |
 | Sprint | Shift | Hold Run | LB or left stick click |
-| Pounce or fish | Space, E or left click | Hunt | A or Y |
+| Attack or fish | Space, E or left click | Hunt | A or Y |
 | Pause | P or Escape | Pause icon | Start |
 
 ## Sound and graphics
@@ -67,7 +71,7 @@ For a longer simulation, run the following from a POSIX shell.
 TRAVERSE_SECONDS=1800 pnpm exec vitest run tests/traverse.test.ts --reporter=verbose --silent=false
 ```
 
-The traversal test advances the game at 60 fixed steps per simulated second, updates the scene at 30 Hz and replaces GPU draws and audio with test doubles. The simulated player follows leads, slows to strike fish and steers around obstacles. The test checks actor limits, sustained movement, terrain streaming, score, stamina and access to fresh targets. It does not benchmark browser frame rate.
+The traversal test advances the game at 60 fixed steps per simulated second, updates the scene at 30 Hz and replaces GPU draws and audio with test doubles. The simulated player follows leads, attacks when the marker turns green and steers around obstacles. The test checks actor limits, sustained movement, terrain streaming, score, stamina and access to fresh targets. It does not benchmark browser frame rate.
 
 ## Inside the valley
 
@@ -75,7 +79,7 @@ The traversal test advances the game at 60 fixed steps per simulated second, upd
 | --- | --- |
 | [Anatomy](src/game/anatomy.ts), [models](src/game/models.ts) and [wildlife](src/game/wildlife.ts) | Curved cross-sections, articulated joints, guard hairs, antlers, salmon fins and instanced honeycomb |
 | [World](src/game/world.ts), [terrain](src/game/terrain.ts) and [alpine materials](src/game/alpine.ts) | A moving 5×5 window of 80 m tiles, local collision cells, vegetation, seasonal snow, mountain panorama and river reflections |
-| [Player](src/game/player.ts) and [food](src/game/food.ts) | Gait, acceleration, pursuit, scent, exhaustion and swept strikes |
+| [Player](src/game/player.ts), [food](src/game/food.ts) and [strike](src/game/strike.ts) | Movement, pursuit, automatic targeting, moving hit detection and attack animation |
 | [Rules](src/game/rules.ts) and [configuration](src/game/config.ts) | Scoring, damage, movement limits and chase timing |
 | [Interface](src/ui/screens.ts) and [tracking](src/ui/minimap.ts) | Field guide, live cues, settings, run recap and aging sightings |
 

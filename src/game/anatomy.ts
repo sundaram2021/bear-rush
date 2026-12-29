@@ -7,6 +7,7 @@ export type Rig = {
   body: THREE.Group
   head: THREE.Group
   legs: THREE.Group[]
+  jaw?: THREE.Group
   tail?: THREE.Group
   distant?: THREE.Mesh
   ears?: THREE.Group[]
@@ -247,7 +248,19 @@ export function createBear(): Rig {
   )
   groom(face, 2400, 0.045)
   detail(head, leather, [0, -0.027, -0.91], [0.148, 0.097, 0.088])
-  detail(head, inner, [0, -0.188, -0.74], [0.155, 0.049, 0.18])
+  const jaw = new THREE.Group()
+  jaw.name = 'jaw'
+  jaw.position.set(0, -0.147, -0.491)
+  head.add(jaw)
+  detail(jaw, inner, [0, -0.041, -0.238], [0.155, 0.058, 0.188])
+  detail(jaw, peltEar, [0, -0.081, -0.214], [0.146, 0.057, 0.203])
+  const tooth = new THREE.ConeGeometry(0.022, 0.093, 8)
+  for (const side of [-1, 1]) {
+    const canine = new THREE.Mesh(tooth, claw)
+    canine.position.set(side * 0.105, -0.218, -0.785)
+    canine.rotation.x = Math.PI
+    head.add(canine)
+  }
   for (const side of [-1, 1]) {
     detail(head, eye, [side * 0.073, -0.032, -0.982], [0.035, 0.025, 0.014])
     detail(head, inner, [side * 0.207, 0.122, -0.515], [0.068, 0.045, 0.061])
@@ -306,7 +319,7 @@ export function createBear(): Rig {
       body.add(shoulder)
       legs.push(shoulder)
     }
-  return { root, body, head, legs }
+  return { root, body, head, legs, jaw }
 }
 const peltEar = new THREE.MeshStandardMaterial({ map: coat, roughness: 1 })
 const nailShape = new THREE.ConeGeometry(0.022, 0.146, 7)

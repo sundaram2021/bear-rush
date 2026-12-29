@@ -6,6 +6,8 @@ import { createHoney, createPrey, createSalmon, type AnimalRig } from './models'
 import type { Terrain } from './terrain'
 
 export type FoodContact = { kind: FoodKind; position: THREE.Vector3 }
+export type HuntTarget = Pick<FoodActor, 'root' | 'rig'> & { kind: Exclude<FoodKind, 'honey'> }
+
 export type WildlifeTrack = {
   id: number
   kind: FoodKind
@@ -23,7 +25,6 @@ export type Lead = {
   distance: number
   state: PreyState
   fatigue: number
-  aligned: boolean
 }
 type FoodActor = {
   gait: number
@@ -40,7 +41,6 @@ type FoodActor = {
   stamina: number
   alertTimer: number
   exhaustedTimer: number
-  missedTimer: number
   trackAge: number
   trackRefresh: number
   lastKnown?: THREE.Vector3
@@ -48,13 +48,12 @@ type FoodActor = {
 
 const isPrey = (kind: FoodKind): kind is PreyKind => kind !== 'salmon' && kind !== 'honey'
 
-/** Sparse wildlife field with aging tracks and distinct, stamina-gated hunt styles. */
+/** Sparse wildlife field with aging tracks and species-specific flight behavior. */
 export class FoodField {
   readonly group = new THREE.Group()
   private actors: FoodActor[] = []
   private random = seededRandom(71027)
   private nextId = 1
-  private missedHunt: FoodKind | null = null
   private alertEvent: FoodKind | null = null
 
   get count(): number {
@@ -90,7 +89,6 @@ export class FoodField {
       stamina: 1,
       alertTimer: 0.5,
       exhaustedTimer: 0,
-      missedTimer: 0,
       trackAge: Number.POSITIVE_INFINITY,
       trackRefresh: 0,
     })
@@ -186,7 +184,6 @@ export class FoodField {
       actor.age += dt
       actor.phase += dt
       actor.trackAge += dt
-      actor.missedTimer = Math.max(0, actor.missedTimer - dt)
       actor.trackRefresh -= dt
       const dx = bear.x - actor.root.position.x
       const dz = bear.z - actor.root.position.z
@@ -326,100 +323,72 @@ export class FoodField {
     }
   }
 
-  /** Land prey need a tired, aligned pounce. Salmon need a slow strike from inside the river. */
-  collectNearby(
-    bear: THREE.Vector3,
-    pouncing: boolean,
-    bearForward = new THREE.Vector3(0, 0, -1),
-    bearSpeed = 0,
-    sweepStart = bear,
-    fishStrike = false,
-  ): FoodContact | null {
-    let nearest: FoodActor | undefined
-    let best = Number.POSITIVE_INFINITY
-    const moveX = bear.x - sweepStart.x
-    const moveY = bear.y - sweepStart.y
-    const moveZ = bear.z - sweepStart.z
-    const moveLengthSq = moveX * moveX + moveY * moveY + moveZ * moveZ
+  /** The HUD and the button share this exact selection. Facing is a preference,
+   * never a hard gate. A close target beside the bear can win over a distant one. */
+  target(bear: THREE.Vector3, yaw: number, terrain: Terrain): HuntTarget | null {
+    let best = Infinity
+    let chosen: HuntTarget | null = null
+    const fx = -Math.sin(yaw),
+      fz = -Math.cos(yaw)
     for (const actor of this.actors) {
-      const along =
-        moveLengthSq > 0.0001
-          ? THREE.MathUtils.clamp(
-              ((actor.root.position.x - sweepStart.x) * moveX +
-                (actor.root.position.y - sweepStart.y) * moveY +
-                (actor.root.position.z - sweepStart.z) * moveZ) /
-                moveLengthSq,
-              0,
-              1,
-            )
-          : 1
-      const closestX = sweepStart.x + moveX * along
-      const closestY = sweepStart.y + moveY * along
-      const closestZ = sweepStart.z + moveZ * along
-      const dx = actor.root.position.x - closestX
-      const dz = actor.root.position.z - closestZ
-      const dy = actor.root.position.y - (closestY + 0.6)
-      const distanceSq = dx * dx + dz * dz + dy * dy * 0.12
-      const range =
-        actor.kind === 'honey'
-          ? 2.15
-          : actor.kind === 'salmon'
-            ? CONFIG.hunt.fishStrikeRange
-            : CONFIG.hunt.captureRadius[actor.kind]
-      if (distanceSq >= range * range || distanceSq >= best) continue
-      // Aim at the target at the start of the sweep. Forward movement alone
-      // must never allow a catch directly behind the player.
-      const approach = new THREE.Vector3(actor.root.position.x - sweepStart.x, 0, actor.root.position.z - sweepStart.z)
-      const facing = approach.lengthSq() < 0.01 || approach.normalize().dot(bearForward) >= CONFIG.player.pounceFacingDot
-      const committedPounce = pouncing && bearSpeed >= CONFIG.player.pounceMinSpeed && facing
-      if (isPrey(actor.kind)) {
-        if (!pouncing) continue
-        if (actor.state !== 'exhausted' || actor.exhaustedTimer <= 0 || !committedPounce) {
-          if (actor.missedTimer <= 0) {
-            actor.missedTimer = 1.8
-            actor.state = 'fleeing'
-            actor.stamina = Math.min(1, actor.stamina + 0.28)
-            actor.exhaustedTimer = 0
-            actor.velocity.add(new THREE.Vector3(dx, 0, dz).normalize().multiplyScalar(2.7))
-            this.missedHunt = actor.kind
-          }
-          continue
-        }
-      }
-      if (actor.kind === 'salmon' && (!fishStrike || bearSpeed > CONFIG.hunt.fishStrikeMaxSpeed || !facing)) continue
-      nearest = actor
-      best = distanceSq
+      if (actor.kind === 'honey') continue
+      const p = actor.root.position,
+        dx = p.x - bear.x,
+        dz = p.z - bear.z
+      const reach = actor.kind === 'salmon' ? CONFIG.hunt.fishReach : CONFIG.hunt.landReach
+      const d2 = dx * dx + dz * dz
+      if (d2 > reach * reach) continue
+      const distance = Math.sqrt(d2)
+      const toward = (dx * fx + dz * fz) / Math.max(0.01, distance)
+      const cost = distance + (1 - toward) * 0.86
+      if (cost >= best || !clearStrike(bear, p, terrain)) continue
+      best = cost
+      chosen = { kind: actor.kind, root: actor.root, rig: actor.rig }
     }
-    if (!nearest) return null
-    const contact = { kind: nearest.kind, position: nearest.root.position.clone() }
-    this.group.remove(nearest.root)
-    this.actors = this.actors.filter((actor) => actor !== nearest)
-    return contact
+    return chosen
   }
 
-  /** Surface a concise prompt when a winded land animal is near enough to finish the hunt. */
-  huntOpportunity(bear: THREE.Vector3): PreyKind | null {
-    let candidate: FoodActor | undefined
-    let best = CONFIG.hunt.huntReadyRadius
+  /** Resolve only the animal selected at button press. Sweep the moving bear
+   * against that animal's motion so a fast crossing still counts exactly once. */
+  strike(
+    target: HuntTarget,
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    terrain: Terrain,
+    previousTarget = target.root.position,
+  ): FoodContact | null {
+    const actor = this.actors.find((a) => a.root === target.root)
+    if (!actor || actor.kind === 'honey') return null
+    const p = actor.root.position
+    const reach = actor.kind === 'salmon' ? CONFIG.hunt.fishStrikeRange : CONFIG.hunt.captureRadius[actor.kind]
+    if (sweptDistanceSq(start, end, previousTarget, p) > reach * reach || !clearStrike(end, p, terrain)) return null
+    return this.take(actor)
+  }
+
+  forage(start: THREE.Vector3, end: THREE.Vector3): FoodContact | null {
     for (const actor of this.actors) {
-      if (!isPrey(actor.kind) || actor.state !== 'exhausted' || actor.exhaustedTimer <= 0) continue
-      const distance = Math.hypot(actor.root.position.x - bear.x, actor.root.position.z - bear.z)
-      if (distance <= best) {
-        candidate = actor
-        best = distance
-      }
+      if (actor.kind !== 'honey') continue
+      const p = actor.root.position
+      if (sweptDistanceSq(start, end, p, p) < 2.15 ** 2 && Math.abs(end.y - p.y) < 2.5) return this.take(actor)
     }
-    return candidate && isPrey(candidate.kind) ? candidate.kind : null
+    return null
+  }
+
+  private take(actor: FoodActor): FoodContact {
+    this.group.remove(actor.root)
+    this.actors.splice(this.actors.indexOf(actor), 1)
+    return { kind: actor.kind, position: actor.root.position.clone() }
   }
 
   /** Prefer the chase in front of the player over closer leads behind the camera. */
-  lead(bear: THREE.Vector3, forward: THREE.Vector3, yaw: number): Lead | null {
+  lead(bear: THREE.Vector3, yaw: number, priority?: HuntTarget | null): Lead | null {
     let best = Infinity
     let lead: Lead | null = null
     for (const actor of this.actors) {
-      if (!actor.lastKnown || actor.trackAge >= CONFIG.hunt.trackLifetime) continue
+      if (priority && actor.root !== priority.root) continue
+      if (!priority && (!actor.lastKnown || actor.trackAge >= CONFIG.hunt.trackLifetime)) continue
       const nearby = actor.root.position.distanceToSquared(bear) < 48 * 48
-      const position = nearby ? actor.root.position : actor.lastKnown
+      const position = nearby || !actor.lastKnown ? actor.root.position : actor.lastKnown
       const dx = position.x - bear.x,
         dz = position.z - bear.z
       const distance = Math.hypot(dx, dz)
@@ -435,7 +404,6 @@ export class FoodField {
         distance,
         state: actor.state,
         fatigue: THREE.MathUtils.clamp((1 - actor.stamina) / (1 - CONFIG.hunt.exhaustionThreshold), 0, 1),
-        aligned: distance < 0.1 || (dx * forward.x + dz * forward.z) / distance >= CONFIG.player.pounceFacingDot,
       }
     }
     return lead
@@ -473,12 +441,6 @@ export class FoodField {
     })
   }
 
-  consumeMissedHunt(): FoodKind | null {
-    const kind = this.missedHunt
-    this.missedHunt = null
-    return kind
-  }
-
   consumeAlert(): FoodKind | null {
     const kind = this.alertEvent
     this.alertEvent = null
@@ -490,7 +452,6 @@ export class FoodField {
     this.actors = []
     this.random = seededRandom(71027)
     this.nextId = 1
-    this.missedHunt = null
     this.alertEvent = null
   }
 
@@ -586,4 +547,20 @@ export class FoodField {
     if (actor.rig.tail) actor.rig.tail.rotation.y = Math.sin(actor.phase * 3.4) * (kind === 'coyote' ? 0.35 : 0.12)
     if (actor.rig.tail) actor.rig.tail.rotation.x = Math.sin(phase * 0.35) * stride * (kind === 'coyote' ? 0.14 : 0.045)
   }
+}
+
+function clearStrike(from: THREE.Vector3, to: THREE.Vector3, terrain: Terrain) {
+  if (Math.abs(from.y - to.y) > 2.8 || terrain.obstacles.blocks(from, to)) return false
+  for (let i = 1; i <= 4; i++) {
+    if (terrain.isInTrench(from.x + ((to.x - from.x) * i) / 4, from.z + ((to.z - from.z) * i) / 4)) return false
+  }
+  return true
+}
+function sweptDistanceSq(start: THREE.Vector3, end: THREE.Vector3, old: THREE.Vector3, now: THREE.Vector3) {
+  const x = old.x - start.x,
+    z = old.z - start.z
+  const dx = now.x - end.x - x,
+    dz = now.z - end.z - z
+  const t = THREE.MathUtils.clamp(-(x * dx + z * dz) / Math.max(1e-9, dx * dx + dz * dz), 0, 1)
+  return (x + dx * t) ** 2 + (z + dz * t) ** 2
 }

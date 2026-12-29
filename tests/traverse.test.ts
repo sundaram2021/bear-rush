@@ -53,13 +53,11 @@ it('soaks streamed traversal at fixed 60 Hz across weather and fresh starts', { 
         input.move.y = slowSeconds ? -0.25 : 1
       }
       if (i % 15 === 0) {
-        const lead = game.mapSnapshot.lead
+        const { lead, huntReady } = game.mapSnapshot
         noLead = lead ? 0 : noLead + 0.25
         maxNoLead = Math.max(maxNoLead, noLead)
         dx = lead ? Math.max(-0.018, Math.min(0.018, lead.bearing * 0.044)) : 0.003
-        const fishing = lead?.kind === 'salmon' && lead.distance < 3.65 && game.player.wading
-        if (!slowSeconds) input.move.y = fishing ? 0.47 : 1
-        attempt = (lead?.state === 'exhausted' && lead.distance < 7) || (fishing && lead.distance < 2.5)
+        attempt = !!huntReady
       }
       game.step(1 / 60)
       attempt = false
