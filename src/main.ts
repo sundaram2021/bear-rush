@@ -16,6 +16,7 @@ async function boot(): Promise<void> {
   const i18n = new I18n('en')
   const input = new Input(canvas)
   const audio = new Audio()
+  const audioReady = audio.preload()
   let game: Game | undefined
   let ui!: Ui
   let loop!: GameLoop
@@ -35,6 +36,7 @@ async function boot(): Promise<void> {
   const pause = () => {
     if (game?.mode !== 'playing') return
     input.unlockPointer()
+    input.reset()
     game.pause()
     ui.show('pause')
   }
@@ -50,8 +52,13 @@ async function boot(): Promise<void> {
     play: () => startRun(!save.data.tutorialDone),
     restart: () => startRun(false),
     resume,
-    quit: () => { input.unlockPointer(); game?.toTitle(); ui.show('title') },
-    settings: patch => {
+    finish: () => game?.bankRun(),
+    quit: () => {
+      input.unlockPointer()
+      game?.toTitle()
+      ui.show('title')
+    },
+    settings: (patch) => {
       const qualityChanged = patch.quality !== undefined && patch.quality !== save.data.quality
       save.update(patch)
       applySettings(save.data)
@@ -62,36 +69,57 @@ async function boot(): Promise<void> {
   applySettings(save.data)
 
   let loaded = 0
-  const track = <T>(promise: Promise<T>): Promise<T> => promise.then(value => (ui.setBootProgress(0.08 + (++loaded / 3) * 0.92), value))
+  const track = <T>(promise: Promise<T>): Promise<T> =>
+    promise.then((value) => (ui.setBootProgress(0.08 + (++loaded / 3) * 0.38), value))
   ui.setBootProgress(0.08)
   const [{ Game }, { Renderer, suggestQuality }] = await Promise.all([
     track(import('./game/game')),
     track(import('./engine/renderer')),
     track(document.fonts.ready),
+    audioReady,
   ])
-  if (firstRun) { save.update({ quality: suggestQuality() }); ui.refreshSettings() }
+  if (firstRun) {
+    save.update({ quality: suggestQuality() })
+    ui.refreshSettings()
+  }
 
   const renderer = new Renderer(canvas, save.data.quality)
   game = new Game(renderer, input, audio, {
     popup: (text, at, kind) => ui.popup(text, at, kind),
     hurt: () => ui.hurt(),
-    hint: hint => ui.hint(hint),
+    hint: (hint) => ui.hint(hint),
     tutorialDone: () => save.update({ tutorialDone: true }),
-    end: run => window.setTimeout(() => ui.showResults(run), 850),
+    end: (run) => {
+      input.unlockPointer()
+      if (run.phase === 'completed') ui.showResults(run)
+      else window.setTimeout(() => ui.showResults(run), 850)
+    },
   })
   game.reducedMotion = save.data.reducedMotion
   if (import.meta.env.DEV) {
     const [{ registerGameTuning }, { tuning }] = await Promise.all([
-      import('../scripts/manus-tuning/adapter.js'), import('./game/tuning'),
+      import('../scripts/manus-tuning/adapter.js'),
+      import('./game/tuning'),
     ])
     await registerGameTuning(tuning)
   }
+  const { preparePrey } = await import('./game/models')
+  for (const kind of ['deer', 'fawn', 'moose', 'rabbit', 'coyote', 'elk'] as const) {
+    preparePrey(kind)
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+  }
+  const { waitForTerrain } = await import('./game/textures')
+  await waitForTerrain((fraction) => ui.setBootProgress(0.46 + fraction * 0.54))
   const g = game
 
   loop = new GameLoop({
-    step: dt => { g.step(dt); input.endFrame() },
+    step: (dt) => {
+      if (g.mode === 'playing' && input.consume('pause')) pause()
+      g.step(dt)
+      input.endFrame()
+    },
     render: (alpha, frameSeconds) => {
-      input.update()
+      input.update(frameSeconds)
       if (input.consume('pause')) {
         if (g.mode === 'playing') pause()
         else if (g.mode === 'paused' && ui.screen === 'pause') resume()
@@ -99,22 +127,36 @@ async function boot(): Promise<void> {
       ui.frame(frameSeconds)
       loop.paused = g.mode === 'paused'
       g.render(alpha, frameSeconds)
-      if (g.mode === 'playing' || g.mode === 'ended') ui.updateHud(g.run, g.speed, g.weather, g.mapSnapshot, g.stamina)
+      if (g.mode === 'playing' || (g.mode === 'ended' && ui.screen === 'hud'))
+        ui.updateHud(g.run, g.speed, g.weather, g.mapSnapshot, g.stamina)
     },
   })
   loop.start()
-  document.addEventListener('visibilitychange', () => { if (document.hidden) pause() })
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pause()
+  })
   window.addEventListener('game:pause', pause)
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault())
+  document.addEventListener('pointerlockchange', () => {
+    if (!document.pointerLockElement && g.mode === 'playing') {
+      input.consume('pause')
+      pause()
+    }
+  })
   new TouchControls(document.getElementById('ui')!, input, () => g.mode === 'playing')
-  window.setTimeout(() => ui.show('title'), 250)
+  ui.show('title')
   ;(window as unknown as { __game: unknown }).__game = { game: g, ui, input, save, rules }
 }
 
 function safeGet(key: string): string | null {
-  try { return localStorage.getItem(key) } catch { return null }
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
 }
 
-boot().catch(error => {
+boot().catch((error) => {
   console.error(error)
   const el = document.getElementById('ui')
   if (el) {

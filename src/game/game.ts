@@ -5,7 +5,7 @@ import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
 import { CONFIG, FOOD_KINDS, FOOD_LABELS } from './config'
 import { Effects } from './fx'
-import { FoodField, type WildlifeTrack } from './food'
+import { FoodField, type Lead, type WildlifeTrack } from './food'
 import { HazardField } from './hazards'
 import { Player } from './player'
 import { RiverHazardField, type RiverMarker } from './river'
@@ -16,7 +16,23 @@ import type { Terrain } from './terrain'
 
 export type Mode = 'attract' | 'playing' | 'paused' | 'ended'
 export type Hint = 'move' | 'hunt' | 'dangers' | null
-export type MapSnapshot = { x: number; z: number; heading: number; radius: number; wind: { x: number; z: number }; terrain: Terrain; tracks: WildlifeTrack[]; riverLogs: RiverMarker[]; inRiver: boolean; huntReady: keyof typeof FOOD_LABELS | null }
+export type MapSnapshot = {
+  lead: (Lead & { screen: { x: number; y: number }; bearing: number }) | null
+  warning: LoseReason | null
+  cooldown: number
+  gait: 'Wading' | 'Stalking' | 'Recovering' | 'Sprint' | 'Trot' | 'Rest'
+  x: number
+  z: number
+  heading: number
+  radius: number
+  wind: { x: number; z: number }
+  terrain: Terrain
+  tracks: WildlifeTrack[]
+  riverLogs: RiverMarker[]
+  inRiver: boolean
+  huntReady: keyof typeof FOOD_LABELS | null
+  striking: boolean
+}
 export type GameHooks = {
   popup(text: string, screen: { x: number; y: number }, kind: 'score' | 'hurt'): void
   hurt(): void
@@ -44,7 +60,9 @@ export class Game {
   private tutorialTimer = 0
   private recoveryTimer = 0
   private invulnerabilityTimer = 0
+  private huntBuffer = 0
   private pantTimer = 0
+  private riverMixTimer = 0
   private cameraShake = 0
   private cameraYaw = 0
   private cameraPitch = CONFIG.camera.pitch
@@ -57,52 +75,103 @@ export class Game {
   ) {
     this.world.scene.add(this.player.root, this.food.group, this.hazards.group, this.riverHazards.group, this.fx.mesh)
     this.run = createRun()
-    this.food.spawnInitial(this.player.position, this.world.terrain)
-    this.riverHazards.reset(this.player.position, this.world.terrain)
+    this.world.setShadowSize(this.renderer.shadowMapSize)
     this.setCamera(true)
   }
 
-  get speed(): number { return this.player.speed }
-  get stamina(): number { return this.player.stamina }
-  get speedLimit(): number { return speedCap(this.run.elapsed) }
-  get weather(): 'Clear' | 'Changing' | 'Snowing' { return this.world.weatherLabel }
+  get speed(): number {
+    return this.player.speed
+  }
+  get stamina(): number {
+    return this.player.stamina
+  }
+  get speedLimit(): number {
+    return speedCap(this.run.elapsed)
+  }
+  get weather(): 'Clear' | 'Changing' | 'Snowing' {
+    return this.world.weatherLabel
+  }
   get mapSnapshot(): MapSnapshot {
     const wind = this.world.windVector()
-    return { x: this.player.position.x, z: this.player.position.z, heading: this.player.root.rotation.y,
-      radius: CONFIG.hunt.trackingRadius, wind: { x: wind.x, z: wind.z }, terrain: this.world.terrain,
-      tracks: this.food.tracks(this.player.position), riverLogs: this.riverHazards.markers(),
+    const p = this.player
+    const strike = p.strike
+    const striking = !!strike && !strike.landed && strike.age <= strike.deadline
+    const finishing = strike?.landed && p.cooldown > 0
+    const focus = striking ? strike.target : this.food.target(p.position, this.cameraYaw, this.world.terrain)
+    const target = finishing ? null : this.food.lead(p.position, this.cameraYaw, focus)
+    let lead = null
+    if (target) {
+      const delta = target.position.clone().sub(p.position)
+      const angle = Math.atan2(delta.x, -delta.z) + this.cameraYaw
+      const height = target.kind === 'salmon' ? 0.75 : target.kind === 'rabbit' ? 0.9 : target.kind === 'honey' ? 1.85 : 2.8
+      lead = {
+        ...target,
+        screen: this.project(target.position.clone().add(new THREE.Vector3(0, height, 0))),
+        bearing: Math.atan2(Math.sin(angle), Math.cos(angle)),
+      }
+    }
+    const trench = this.world.terrain.trenchDistance(p.position.x, p.position.z) < 10
+    return {
+      lead,
+      cooldown: p.cooldown,
+      warning: trench ? 'fall' : this.hazards.warning(p.position, p.forward),
+      gait: p.wading
+        ? 'Wading'
+        : p.stalking
+          ? 'Stalking'
+          : p.recovering
+            ? 'Recovering'
+            : p.sprinting
+              ? 'Sprint'
+              : p.speed > 0.5
+                ? 'Trot'
+                : 'Rest',
+      x: this.player.position.x,
+      z: this.player.position.z,
+      heading: this.player.root.rotation.y,
+      radius: CONFIG.hunt.trackingRadius,
+      wind: { x: wind.x, z: wind.z },
+      terrain: this.world.terrain,
+      tracks: this.food.tracks(this.player.position),
+      riverLogs: this.riverHazards.markers(),
       inRiver: this.world.terrain.isInRiver(this.player.position.x, this.player.position.z),
-      huntReady: this.food.huntOpportunity(this.player.position) }
+      huntReady: p.cooldown === 0 && this.recoveryTimer <= 0 ? (focus?.kind ?? null) : null,
+      striking,
+    }
   }
 
   start(tutorial: boolean): void {
     tuning.activate('run')
     this.player.reset()
-    this.world.update(0, this.player.position)
-    this.food.reset()
+    this.world.reset(this.player.position)
     this.hazards.reset()
     this.riverHazards.reset(this.player.position, this.world.terrain)
     this.fx.clear()
     this.run = { ...createRun(), unranked: tuning.unranked }
     this.food.spawnInitial(this.player.position, this.world.terrain)
     this.foodCursor = 2
-    this.nextFood = 8 + Math.random() * 5
+    this.nextFood = CONFIG.hunt.foodSpawnMinSeconds
     this.nextHazard = CONFIG.hazards.initialDelay
     this.tutorialTimer = tutorial ? 15 : 0
     this.recoveryTimer = 0
     this.invulnerabilityTimer = 0
+    this.huntBuffer = 0
     this.pantTimer = 0
     this.cameraYaw = 0
     this.cameraPitch = CONFIG.camera.pitch
     this.mode = 'playing'
-    this.input.endFrame()
+    this.cameraShake = 0
+    this.setCamera(true)
+    this.input.reset()
     this.audio.unlock()
     this.audio.startForest()
+    this.riverMixTimer = 0
     this.hooks.hint(tutorial ? 'move' : null)
   }
 
   pause(): void {
     if (this.mode !== 'playing') return
+    this.huntBuffer = 0
     this.mode = 'paused'
     this.audio.pauseForest()
   }
@@ -112,7 +181,14 @@ export class Game {
     this.mode = 'playing'
     this.audio.unlock()
     this.audio.resumeForest()
+    this.riverMixTimer = 0
     this.input.endFrame()
+  }
+
+  bankRun(): void {
+    if (this.mode !== 'paused') return
+    this.run = { ...this.run, phase: 'completed' }
+    this.finishRun()
   }
 
   toTitle(): void {
@@ -121,7 +197,10 @@ export class Game {
     this.hooks.hint(null)
   }
 
-  setQuality(quality: Quality): void { this.renderer.applyQuality(quality) }
+  setQuality(quality: Quality): void {
+    this.renderer.applyQuality(quality)
+    this.world.setShadowSize(this.renderer.shadowMapSize)
+  }
 
   step(dt: number): void {
     if (this.mode !== 'playing') return
@@ -137,11 +216,34 @@ export class Game {
       return
     }
 
-    const catchPressed = this.input.consume('catch')
+    // Act immediately on the highlighted target. Allow a slightly early tap
+    // when closing the gap or finishing the previous attack.
+    if (this.input.consume('catch') && this.player.cooldown <= 0.14) this.huntBuffer = 0.16
+    let freePounce = false
+    if (this.huntBuffer > 0 && !this.player.cooldown) {
+      const lock = this.food.target(this.player.position, this.cameraYaw, this.world.terrain)
+      if (lock) {
+        this.huntBuffer = 0
+        this.player.beginStrike(lock)
+        this.audio.play(lock.kind === 'salmon' ? 'water-step' : 'hunt')
+      } else {
+        this.huntBuffer = Math.max(0, this.huntBuffer - dt)
+        if (!this.huntBuffer) {
+          freePounce = !this.player.wading && !!(this.input.move.x || this.input.move.y)
+          if (!freePounce) this.hooks.popup('Move closer', this.project(this.player.position), 'hurt')
+        }
+      }
+    }
     const previousPosition = this.player.position.clone()
     const pounceStarted = this.player.step(
-      dt, this.input.move.x, this.input.move.y, this.speedLimit,
-      this.input.held('sprint'), this.cameraYaw, catchPressed, this.input.held('stalk'),
+      dt,
+      this.input.move.x,
+      this.input.move.y,
+      this.speedLimit,
+      this.input.held('sprint'),
+      this.cameraYaw,
+      freePounce,
+      this.input.held('stalk'),
     )
     this.pantTimer -= dt
     if (this.player.sprinting && this.player.stamina < 0.43 && this.pantTimer <= 0) {
@@ -154,24 +256,51 @@ export class Game {
     }
     this.player.animate(dt, this.time)
     this.playFootfalls()
-    this.food.step(dt, this.player.position, this.world.terrain, this.world.windVector(), this.player.speed, this.player.stalking, this.player.forward)
+    this.food.step(
+      dt,
+      this.player.position,
+      this.world.terrain,
+      this.world.windVector(),
+      this.player.speed,
+      this.player.stalking,
+      this.player.forward,
+    )
     this.riverHazards.step(dt, this.player.position, this.world.terrain)
     if (this.food.consumeAlert()) this.audio.play('wildlife-alert')
     this.hazards.step(dt, this.world.terrain, this.player.position)
     this.run = tick(this.run, dt, this.player.speed)
 
-    const contact = this.food.collectNearby(
-      this.player.position, this.player.pouncing, this.player.forward, this.player.speed, previousPosition,
-      catchPressed && this.player.wading,
-    )
-    if (contact) this.collectFood(contact.kind, contact.position)
-    const missed = this.food.consumeMissedHunt()
-    if (missed) this.audio.play('hunt-miss')
+    const honey = this.food.forage(previousPosition, this.player.position)
+    if (honey) this.collectFood(honey.kind, honey.position)
+    const strike = this.player.strike
+    if (strike?.canConnect) {
+      const contact = this.food.strike(
+        strike.target,
+        previousPosition,
+        this.player.position,
+        this.world.terrain,
+        strike.previous,
+      )
+      if (contact) {
+        this.player.capture()
+        this.collectFood(contact.kind, contact.position)
+        if (!this.reducedMotion) this.cameraShake = strike.fish ? 0.23 : 0.4
+      }
+    } else if (strike && !strike.landed && strike.age > strike.deadline && strike.age - dt <= strike.deadline) {
+      this.audio.play('hunt-miss')
+      this.hooks.popup('Missed · close in', this.project(this.player.position), 'hurt')
+    }
 
     this.nextFood -= dt
+    if (this.food.count < 4) this.nextFood = Math.min(this.nextFood, 0.45)
     if (this.nextFood <= 0 && this.food.count < CONFIG.run.maxFood) {
-      this.food.spawnAround(this.pickFood(), this.player.position, this.world.terrain)
-      this.nextFood = CONFIG.hunt.foodSpawnMinSeconds + Math.random() * (CONFIG.hunt.foodSpawnMaxSeconds - CONFIG.hunt.foodSpawnMinSeconds)
+      const kind = this.pickFood()
+      const angle = Math.atan2(this.player.forward.z, this.player.forward.x) + (Math.random() - 0.5) * 1.68
+      if (!this.food.spawnAround(kind, this.player.position, this.world.terrain, angle, 0.86)) {
+        this.food.spawnAround('honey', this.player.position, this.world.terrain, angle, 0.8)
+      }
+      this.nextFood =
+        CONFIG.hunt.foodSpawnMinSeconds + Math.random() * (CONFIG.hunt.foodSpawnMaxSeconds - CONFIG.hunt.foodSpawnMinSeconds)
     }
 
     this.nextHazard -= dt
@@ -199,9 +328,10 @@ export class Game {
     }
 
     if (this.tutorialTimer > 0) {
+      const previous = this.tutorialTimer
       this.tutorialTimer -= dt
-      if (this.tutorialTimer <= 10) this.hooks.hint('hunt')
-      if (this.tutorialTimer <= 4.5) this.hooks.hint('dangers')
+      if (previous > 10 && this.tutorialTimer <= 10) this.hooks.hint('hunt')
+      if (previous > 4.5 && this.tutorialTimer <= 4.5) this.hooks.hint('dangers')
       if (this.tutorialTimer <= 0) {
         this.hooks.hint(null)
         this.hooks.tutorialDone()
@@ -210,52 +340,91 @@ export class Game {
   }
 
   render(_alpha: number, frameSeconds: number): void {
+    if (this.mode !== 'playing') return
+    this.riverMixTimer -= frameSeconds
+    if (this.riverMixTimer <= 0) {
+      const { x, z } = this.player.position
+      this.audio.updateRiver(this.world.terrain.riverX(z) - x, this.cameraYaw)
+      this.riverMixTimer = 0.075
+    }
     this.time += frameSeconds
+    this.world.setWake(this.player.position, this.speed, this.player.wading)
+    this.food.writeRipples(this.world.fishRipples)
     this.world.update(frameSeconds, this.player.position)
     this.fx.update(frameSeconds)
-    if (this.mode !== 'playing') this.player.animate(frameSeconds, this.time)
-    this.setCamera(this.mode === 'attract', frameSeconds)
-    this.renderer.render(this.world.scene, this.camera)
+    this.setCamera(false, frameSeconds)
+    this.renderer.render(this.world.scene, this.camera, frameSeconds)
   }
 
   private playFootfalls(): void {
     const count = this.player.consumeFootfalls()
-    if (this.player.speed < 0.8) return
+    if (!count || this.player.speed < 0.8) return
     const sample = this.world.terrain.sample(this.player.position.x, this.player.position.z)
-    const sound = this.player.wading ? 'water-step' : sample.snowMask + this.world.weatherIntensity > 0.94 ? 'snow-step' : 'footstep'
-    for (let i = 0; i < Math.min(count, 2); i += 1) this.audio.play(sound)
+    if (count && (this.player.wading || this.world.weatherIntensity > 0.65)) {
+      const foot = this.player.position.clone()
+      foot.y += this.player.wading ? 0.33 : 0.05
+      this.fx.burst(foot, this.player.wading ? '#a9d5db' : '#ecf4fd', 5, 1.2)
+    }
+    const sound = this.player.wading
+      ? 'water-step'
+      : sample.snowMask + this.world.weatherIntensity > 0.94
+        ? 'snow-step'
+        : 'footstep'
+    for (let i = 0; i < Math.min(count, 2); i += 1)
+      this.audio.play(sound, this.player.stalking ? 0.08 : this.player.speed / 9)
   }
 
   private collectFood(kind: keyof typeof FOOD_LABELS, at: THREE.Vector3): void {
     const result = eatFood(this.run, kind)
     this.run = result.state
-    if (kind !== 'honey' && kind !== 'salmon') this.player.capture()
+    this.player.feed(kind === 'honey' ? 0.65 : kind === 'salmon' ? 0.45 : 0.32)
     this.audio.play(kind === 'honey' ? 'forage' : kind === 'salmon' ? 'fish-catch' : 'bear-catch')
     if (kind !== 'honey') this.audio.play('bear-grunt')
-    const color = kind === 'honey' ? '#e6b84e' : kind === 'salmon' ? '#e88c68' : '#c9a87b'
-    this.fx.burst(at, color, kind === 'honey' ? 12 : 18, 3.3)
-    this.hooks.popup(`+${result.points} · ${FOOD_LABELS[kind].toUpperCase()}`, this.project(at), 'score')
+    if (kind === 'honey') this.fx.burst(at, '#e6b84e', 12, 3.3)
+    else if (kind === 'salmon') this.fx.burst(at, '#c7f1fa', 24, 4.1)
+    else this.fx.puff(at, 0.75)
+    this.hooks.popup(
+      `+${result.points - result.bonus} · ${FOOD_LABELS[kind].toUpperCase()}${result.bonus ? ' · VARIETY +' + result.bonus : ''}`,
+      this.project(at),
+      'score',
+    )
   }
 
   private resolveDanger(reason: LoseReason, at: THREE.Vector3): void {
     if (this.invulnerabilityTimer > 0 || this.run.phase !== 'playing') return
-    const hazardDamage = reason === 'poison' ? CONFIG.hazards.poisonDamage
-      : reason === 'trap' ? CONFIG.hazards.trapDamage
-        : reason === 'river-log' ? CONFIG.river.logDamage
-          : Math.min(CONFIG.hazards.fallMaxDamage, CONFIG.hazards.fallBaseDamage + this.player.speed * CONFIG.hazards.fallSpeedDamage)
+    const hazardDamage =
+      reason === 'poison'
+        ? CONFIG.hazards.poisonDamage
+        : reason === 'trap'
+          ? CONFIG.hazards.trapDamage
+          : reason === 'river-log'
+            ? CONFIG.river.logDamage
+            : Math.min(
+                CONFIG.hazards.fallMaxDamage,
+                CONFIG.hazards.fallBaseDamage + this.player.speed * CONFIG.hazards.fallSpeedDamage,
+              )
     const result = applyDamage(this.run, hazardDamage, reason)
     if (result.healthLost <= 0) return
     this.run = result.state
+    this.huntBuffer = 0
     this.player.hit()
     if (reason === 'fall') this.player.root.position.y = at.y - 1.1
     this.invulnerabilityTimer = CONFIG.run.invulnerabilitySeconds
-    this.recoveryTimer = this.run.phase === 'playing' && reason !== 'river-log' ? reason === 'fall' ? 1.05 : 0.42 : 0
+    this.recoveryTimer = this.run.phase === 'playing' && reason !== 'river-log' ? (reason === 'fall' ? 1.05 : 0.42) : 0
     this.hooks.hurt()
-    this.cameraShake = 0.3 + result.healthLost / 100 * 0.42
-    const source = reason === 'poison' ? 'POISONOUS FOOD'
-      : reason === 'trap' ? 'BEAR TRAP' : reason === 'river-log' ? 'DRIFTWOOD IMPACT' : 'SLIPPED INTO THE TRENCH'
+    this.cameraShake = 0.3 + (result.healthLost / 100) * 0.42
+    const source =
+      reason === 'poison'
+        ? 'POISONOUS FOOD'
+        : reason === 'trap'
+          ? 'BEAR TRAP'
+          : reason === 'river-log'
+            ? 'DRIFTWOOD IMPACT'
+            : 'SLIPPED INTO THE TRENCH'
     const copy = `${source} · −${Math.round(result.healthLost)}% HEALTH`
-    this.audio.play(reason === 'poison' ? 'poison' : reason === 'trap' ? 'trap' : reason === 'river-log' ? 'driftwood-hit' : 'fall')
+    this.audio.play(
+      reason === 'poison' ? 'poison' : reason === 'trap' ? 'trap' : reason === 'river-log' ? 'driftwood-hit' : 'fall',
+    )
     this.audio.play('bear-hit')
     this.fx.burst(at, reason === 'poison' ? '#954d72' : reason === 'trap' ? '#a9aa9b' : '#8b8174', 16, 3.2)
     this.hooks.popup(copy, this.project(at), 'hurt')
@@ -264,17 +433,21 @@ export class Game {
 
   private finishRun(): void {
     if (this.mode === 'ended') return
+    this.player.root.visible = true
     this.mode = 'ended'
     this.audio.stopForest()
-    this.audio.play('lose')
+    this.audio.play(this.run.phase === 'completed' ? 'win' : 'lose')
     this.hooks.hint(null)
-    this.hooks.end(this.run)
+    this.hooks.end({ ...this.run, unranked: this.run.unranked || tuning.unranked })
   }
 
-  private pickFood(): typeof FOOD_KINDS[number] {
-    const kind = FOOD_KINDS[this.foodCursor % FOOD_KINDS.length]
-    this.foodCursor += 1
-    return kind
+  private pickFood(): (typeof FOOD_KINDS)[number] {
+    const present = new Set(this.food.kinds)
+    for (let i = 0; i < FOOD_KINDS.length; i++) {
+      const kind = FOOD_KINDS[this.foodCursor++ % FOOD_KINDS.length]
+      if (!present.has(kind)) return kind
+    }
+    return this.food.kinds.filter((kind) => kind === 'salmon').length < 3 ? 'salmon' : 'honey'
   }
 
   private findHazardPoint(): THREE.Vector3 | null {
@@ -293,22 +466,28 @@ export class Game {
   }
 
   private setCamera(snap: boolean, dt = 1 / 60): void {
-    if (this.camera.fov !== CONFIG.camera.fov) {
-      this.camera.fov = CONFIG.camera.fov
+    const extraFov = this.reducedMotion ? 0 : THREE.MathUtils.clamp(this.speed - 6, 0, 7)
+    const targetFov = CONFIG.camera.fov + extraFov
+    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
+      this.camera.fov = snap ? targetFov : THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt)
       this.camera.updateProjectionMatrix()
     }
     const p = this.player.position
-    const orbit = this.mode === 'attract' ? Math.sin(this.time * 0.12) * 0.18 : 0
-    const distance = CONFIG.camera.distance
-    const backX = Math.sin(this.cameraYaw) * distance
-    const backZ = Math.cos(this.cameraYaw) * distance
+    const strike = this.player.strike
+    const weight = this.reducedMotion ? 0 : (strike?.cameraWeight ?? 0)
+    const distance = CONFIG.camera.distance + (this.camera.aspect < 0.8 ? 1.15 : 0) - (strike?.fish ? 1.4 * weight : 0)
+    const shoulder = (strike?.side ?? 1) * weight * (strike?.fish ? 3.6 : 1.7)
+    const backX = Math.sin(this.cameraYaw) * distance + Math.cos(this.cameraYaw) * shoulder
+    const backZ = Math.cos(this.cameraYaw) * distance - Math.sin(this.cameraYaw) * shoulder
     const height = CONFIG.camera.height + Math.sin(this.cameraPitch) * 2.5
-    const wanted = new THREE.Vector3(p.x + backX + orbit, p.y + height, p.z + backZ)
+    const wanted = new THREE.Vector3(p.x + backX, p.y + height + weight * 0.48, p.z + backZ)
+    wanted.y = Math.max(wanted.y, this.world.terrain.heightAt(wanted.x, wanted.z) + 0.9)
     if (snap) this.camera.position.copy(wanted)
     else this.camera.position.lerp(wanted, 1 - Math.exp(-CONFIG.camera.follow * dt))
-    const aimX = p.x - Math.sin(this.cameraYaw) * 3.4
-    const aimZ = p.z - Math.cos(this.cameraYaw) * 3.4
-    this.camera.lookAt(aimX, p.y + 1.35, aimZ)
+    const ahead = 3.4 - (strike?.fish ? 2.3 * weight : 0)
+    const aimX = p.x - Math.sin(this.cameraYaw) * ahead
+    const aimZ = p.z - Math.cos(this.cameraYaw) * ahead
+    this.camera.lookAt(aimX, p.y + 1.68 - weight * (strike?.fish ? 0.78 : 0.44), aimZ)
     if (this.cameraShake > 0 && !this.reducedMotion) {
       const s = this.cameraShake * this.cameraShake * 0.19
       this.camera.position.x += Math.sin(this.time * 48) * s

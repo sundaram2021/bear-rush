@@ -11,6 +11,12 @@ importers:
       '@dimforge/rapier3d-compat':
         specifier: ^0.21.0
         version: 0.21.0
+      '@fontsource/anton':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource/barlow-condensed':
+        specifier: ^6.0.1
+        version: 6.0.1
       three:
         specifier: ^0.186.1
         version: 0.186.1
@@ -38,6 +44,12 @@ packages:
 
   '@dimforge/rapier3d-compat@0.21.0':
     resolution: {integrity: sha512-tCl1HPGwOhn5aCQbgqWbOH+Nx/5fnr3IPAnzQuR7zIhC/raqi2yxC6LhvZqjdI2El5hQgY5RDAwDrAjAi2FdPA==}
+
+  '@fontsource/anton@6.0.1':
+    resolution: {integrity: sha512-Q4ARCWar+8SAZU9pR9jDArUT/jvcDAvuZdZc9BcHxGLscmwXAFpMdpivMuQ9eA/sFTdXKPLs6mbZA3HGMhDrcA==}
+
+  '@fontsource/barlow-condensed@6.0.1':
+    resolution: {integrity: sha512-2eKw+wCV5bSfDEVaI2PRiNUD9Lyw3JaJgaINs9/wZ6QsEBUMx8If1WvwVH8SbFKqjVYEuuGNRnJiTsNQDeLAoA==}
 
   '@jridgewell/resolve-uri@3.1.2':
     resolution: {integrity: sha512-bRISgCIjP20/tbWSPWMEi54QVPRZExkuD9lJL+UIxUKtwVJA8wW1Trb1jMs1RFXo1CBTNZ/5hpC9QvmKWdopKw==}
@@ -451,6 +463,10 @@ snapshots:
   '@dimforge/rapier3d-compat@0.12.0': {}
 
   '@dimforge/rapier3d-compat@0.21.0': {}
+
+  '@fontsource/anton@6.0.1': {}
+
+  '@fontsource/barlow-condensed@6.0.1': {}
 
   '@jridgewell/resolve-uri@3.1.2': {}
 

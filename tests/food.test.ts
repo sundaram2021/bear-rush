@@ -10,8 +10,8 @@ describe('wildlife tracking and pursuit', () => {
     const field = new FoodField()
     const point = new THREE.Vector3(-5, terrain.heightAt(-5, 5), 5)
     field.spawn('honey', point, terrain)
-    expect(field.collectNearby(point, false)?.kind).toBe('honey')
-    expect(field.collectNearby(point, true)).toBeNull()
+    expect(field.forage(point, point)?.kind).toBe('honey')
+    expect(field.forage(point, point)).toBeNull()
     expect(field.count).toBe(0)
   })
 
@@ -65,19 +65,16 @@ describe('wildlife tracking and pursuit', () => {
     expect(actor.stamina).toBeGreaterThan(0.9)
   })
 
-  it('does not reward an early pounce and gives the prey a brief recovery opportunity', () => {
+  it('selects healthy prey behind the bear and requires a deliberate strike for one reward', () => {
     const terrain = new Terrain()
     const field = new FoodField()
-    const bear = new THREE.Vector3(0, terrain.heightAt(0, 2), 2)
-    field.spawn('deer', new THREE.Vector3(0, terrain.heightAt(0, 0), 0), terrain)
-    const forward = new THREE.Vector3(0, 0, -1)
-    expect(field.collectNearby(bear, true, forward, 5)).toBeNull()
-    expect(field.consumeMissedHunt()).toBe('deer')
-    expect(field.kinds).toEqual(['deer'])
-    const actor = (field as unknown as { actors: Array<{ state: string; stamina: number; missedTimer: number }> }).actors[0]
-    expect(actor.state).toBe('fleeing')
-    expect(actor.stamina).toBeGreaterThan(0.25)
-    expect(actor.missedTimer).toBeGreaterThan(1.5)
+    const bear = new THREE.Vector3(0, terrain.heightAt(0, -2), -2)
+    field.spawn('deer', new THREE.Vector3(), terrain)
+    expect(field.forage(bear, bear)).toBeNull()
+    const lock = field.target(bear, 0, terrain)!
+    expect(lock.kind).toBe('deer')
+    expect(field.strike(lock, bear, bear, terrain)?.kind).toBe('deer')
+    expect(field.strike(lock, bear, bear, terrain)).toBeNull()
   })
 
   it('allows a close front-on pounce after sustained pursuit within the visible exhaustion window', () => {
@@ -99,8 +96,9 @@ describe('wildlife tracking and pursuit', () => {
     expect(CONFIG.hunt.exhaustedWindow.fawn).toBeGreaterThan(3)
     const prey = field.group.children[0]
     bear.set(prey.position.x, terrain.heightAt(prey.position.x, prey.position.z + 2.2), prey.position.z + 2.2)
-    expect(field.huntOpportunity(bear)).toBe('fawn')
-    expect(field.collectNearby(bear, true, forward, 5)?.kind).toBe('fawn')
+    const lock = field.target(bear, 0, terrain)!
+    expect(lock.kind).toBe('fawn')
+    expect(field.strike(lock, bear, bear, terrain)?.kind).toBe('fawn')
     expect(field.count).toBe(0)
   })
 
@@ -111,23 +109,37 @@ describe('wildlife tracking and pursuit', () => {
     const actor = (field as unknown as { actors: Array<{ state: string; exhaustedTimer: number }> }).actors[0]
     actor.state = 'exhausted'
     actor.exhaustedTimer = CONFIG.hunt.exhaustedWindow.fawn
-    const start = new THREE.Vector3(-6, terrain.heightAt(-6, 0), 0)
+    const start = new THREE.Vector3(-5, terrain.heightAt(-5, 0), 0)
     const end = new THREE.Vector3(6, terrain.heightAt(6, 0), 0)
-    expect(field.collectNearby(end, true, new THREE.Vector3(1, 0, 0), 5, start)?.kind).toBe('fawn')
+    expect(field.strike(field.target(start, -Math.PI / 2, terrain)!, start, end, terrain)?.kind).toBe('fawn')
     expect(field.count).toBe(0)
   })
 
-  it('rejects a misaligned exhausted-prey pounce and sends the animal back into flight', () => {
+  it('blocks both targeting and impact through a trunk across a cell boundary', () => {
     const terrain = new Terrain()
     const field = new FoodField()
-    field.spawn('moose', new THREE.Vector3(0, terrain.heightAt(0, 0), 0), terrain)
-    const actor = (field as unknown as { actors: Array<{ state: string; exhaustedTimer: number }> }).actors[0]
-    actor.state = 'exhausted'
-    actor.exhaustedTimer = CONFIG.hunt.exhaustedWindow.moose
+    field.spawn('moose', new THREE.Vector3(0, 0, -1.5), terrain)
     const bear = new THREE.Vector3(0, terrain.heightAt(0, 1.5), 1.5)
-    expect(field.collectNearby(bear, true, new THREE.Vector3(0, 0, 1), 5)).toBeNull()
-    expect(field.consumeMissedHunt()).toBe('moose')
-    expect(actor.state).toBe('fleeing')
+    const lock = field.target(bear, 0, terrain)!
+    expect(lock.kind).toBe('moose')
+    terrain.obstacles.add(0, 0, 0.52)
+    expect(field.target(bear, 0, terrain)).toBeNull()
+    expect(field.strike(lock, bear, bear, terrain)).toBeNull()
+    expect(field.count).toBe(1)
+  })
+
+  it('prefers the camera-facing animal and keeps the original lock when a closer animal crosses', () => {
+    const terrain = new Terrain()
+    const field = new FoodField()
+    const bear = new THREE.Vector3(0, terrain.heightAt(0, 0), 0)
+    field.spawn('elk', new THREE.Vector3(0, 0, 2.4), terrain)
+    field.spawn('rabbit', new THREE.Vector3(0, 0, -3), terrain)
+    const lock = field.target(bear, 0, terrain)!
+    expect(lock.kind).toBe('rabbit')
+    expect(field.target(bear, Math.PI, terrain)?.kind).toBe('elk')
+    expect(field.strike(lock, bear, bear, terrain)).toBeNull()
+    expect(field.strike(lock, bear, bear.clone().setZ(-1), terrain)?.kind).toBe('rabbit')
+    expect(field.kinds).toEqual(['elk'])
   })
 
   it('signals prey detection once and hides wildlife beyond the local tracking radius', () => {
@@ -170,9 +182,17 @@ describe('wildlife tracking and pursuit', () => {
     for (let i = 0; i < 20; i += 1) {
       const rabbitPrey = rabbit.group.children[0]!
       const coyotePrey = coyote.group.children[0]!
-      bear.set(rabbitPrey.position.x, terrain.heightAt(rabbitPrey.position.x, rabbitPrey.position.z + 14), rabbitPrey.position.z + 14)
+      bear.set(
+        rabbitPrey.position.x,
+        terrain.heightAt(rabbitPrey.position.x, rabbitPrey.position.z + 14),
+        rabbitPrey.position.z + 14,
+      )
       rabbit.step(0.1, bear, terrain, new THREE.Vector3(), 7, false, forward)
-      bear.set(coyotePrey.position.x, terrain.heightAt(coyotePrey.position.x, coyotePrey.position.z + 14), coyotePrey.position.z + 14)
+      bear.set(
+        coyotePrey.position.x,
+        terrain.heightAt(coyotePrey.position.x, coyotePrey.position.z + 14),
+        coyotePrey.position.z + 14,
+      )
       coyote.step(0.1, bear, terrain, new THREE.Vector3(), 7, false, forward)
     }
     expect(rabbitActor.stamina).toBeLessThan(coyoteActor.stamina)
@@ -187,13 +207,21 @@ describe('wildlife tracking and pursuit', () => {
       field.spawn('rabbit', new THREE.Vector3(0, terrain.heightAt(0, 0), 0), terrain)
       const actor = (field as unknown as { actors: Array<{ state: string; velocity: THREE.Vector3 }> }).actors[0]!
       actor.state = 'fleeing'
-      field.step(0.1, new THREE.Vector3(0, terrain.heightAt(0, bearZ), bearZ), terrain, new THREE.Vector3(), 7, false, new THREE.Vector3(0, 0, -1))
+      field.step(
+        0.1,
+        new THREE.Vector3(0, terrain.heightAt(0, bearZ), bearZ),
+        terrain,
+        new THREE.Vector3(),
+        7,
+        false,
+        new THREE.Vector3(0, 0, -1),
+      )
       return Math.abs(actor.velocity.x)
     }
     expect(flight(30)).toBeLessThan(flight(6))
   })
 
-  it('lets the bear make a distinct close, slow strike on a salmon in the river', () => {
+  it('catches a salmon only on an explicit strike in the river', () => {
     const terrain = new Terrain()
     const field = new FoodField()
     const fishZ = 10
@@ -202,9 +230,8 @@ describe('wildlife tracking and pursuit', () => {
     const bearZ = 11
     const bear = new THREE.Vector3(terrain.riverX(bearZ), terrain.heightAt(terrain.riverX(bearZ), bearZ), bearZ)
     field.step(0.1, bear, terrain)
-    const forward = new THREE.Vector3(0, 0, -1)
-    expect(field.collectNearby(bear, true, forward, 4)?.kind).toBeUndefined()
-    expect(field.collectNearby(bear, false, forward, 1, bear, true)?.kind).toBe('salmon')
+    expect(field.forage(bear, bear)).toBeNull()
+    expect(field.strike(field.target(bear, 0, terrain)!, bear, bear, terrain)?.kind).toBe('salmon')
     expect(field.count).toBe(0)
   })
 

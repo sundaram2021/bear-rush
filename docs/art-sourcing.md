@@ -1,6 +1,14 @@
 # Art sourcing and use notes
 
-## What is and is not blocked
+## Assets used in the alpine rebuild
+
+- The grizzly, land animals, salmon, hive, mushrooms and traps are built in Three.js. The grizzly uses a custom ring profile, joint transforms, a coat texture and tapered geometric hairs. Prey share model buffers while animating independently.
+- Eight local image textures were generated for this game with OpenAI image generation and encoded as local WebP files. `title.webp` is menu artwork, `grizzly.webp` supplies coat color and bump detail, and `peaks.webp` is the distant mountain panorama and reflection source. `firs.webp` and `meadow.webp` are transparent atlases used on radial vegetation meshes. `duff.webp` adds moss and pine litter. `pelage.webp` and `bed.webp` are the two halves of a generated coat and riverbed atlas.
+- Four original effects were generated with OpenAI Sound. The river uses a crossfaded stereo loop. The attack was trimmed and mastered, and the dry and wet step recordings were split into five paw impacts and three splashes. The game selects variations from locally decoded MP3 buffers. Web Audio synthesis provides fallback cues.
+- The four Poly Haven ground maps described below are from the existing repository. No third-party animal meshes, recordings or purchased packs were imported. The title image is separate from the live renderer. The animals have procedural joints and the plants use cutouts, which can be apparent at close range.
+- Anton and Barlow Condensed are bundled through Fontsource. The [Anton](../public/fonts/Anton-LICENSE.txt) and [Barlow Condensed](../public/fonts/Barlow-Condensed-LICENSE.txt) licenses ship with the game.
+
+## Earlier third-party asset review
 
 The earlier assessment was too absolute: **CC BY and CC0 assets are not prohibited.** CC BY assets can be redistributed and used commercially when the required attribution is included. “Not rigged,” “old rig,” “high polygon count,” or “not photoreal enough” are technical/quality limitations, not license bans. Some candidates below are usable as-is for static art or could be adapted; they are simply not proven drop-in animated wildlife.
 
@@ -18,9 +26,3 @@ The earlier assessment was too absolute: **CC BY and CC0 assets are not prohibit
 
 - [Rocky Terrain 02](https://polyhaven.com/a/rocky_terrain_02) and [Snow 02](https://polyhaven.com/a/snow_02) are CC0. Their 2K diffuse and OpenGL-normal maps are already bundled under `public/assets/textures/`; they require no attribution and load locally, not from third-party URLs.
 - [Fir Tree 01](https://polyhaven.com/a/fir_tree_01) and [Fir Sapling Medium](https://polyhaven.com/a/fir_sapling_medium) are also CC0. Their cited 4K packages are about 956.57 MB / 8 million triangles and 322.85 MB / 2 million triangles, respectively. Those raw packages are poor browser payloads, but that is an optimization problem, not a licensing prohibition. Decimation, LODs and texture compression could make a suitable version.
-
-## Current integration state
-
-Only the four CC0 terrain/snow texture files above are presently integrated. The wildlife meshes remain procedural. The previous pass treated “not production-ready out of the box” as “cannot use”; that was an overly strict choice and should not be repeated. Any adopted model still needs a complete local license/attribution entry plus validation of its scale, orientation, materials, animation and download/runtime size.
-
-No AI model generation or purchase is part of the current pass. The non-commercial and unclear-rights cases stay excluded unless their terms are resolved; freely redistributable CC BY/CC0 candidates remain eligible for use or adaptation.

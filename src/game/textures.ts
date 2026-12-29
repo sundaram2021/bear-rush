@@ -25,7 +25,9 @@ export function createNaturalTexture(kind: NaturalTextureKind): THREE.CanvasText
       const fine = (random() - 0.5) * 30
       const broad = Math.sin(x * 0.035 + Math.sin(y * 0.024) * 2.2) * 9 + Math.sin(y * 0.049 + x * 0.009) * 7
       const fibers = Math.sin(x * 0.19 + Math.sin(y * 0.04) * 1.4) * 9
-      let r = 116, g = 119, b = 91
+      let r = 116,
+        g = 119,
+        b = 91
       if (kind === 'ground') {
         const fleck = random() > 0.996 ? -34 : random() > 0.997 ? 26 : 0
         r = 119 + broad + fine + fleck
@@ -49,7 +51,7 @@ export function createNaturalTexture(kind: NaturalTextureKind): THREE.CanvasText
         g = 119 + strata + broad * 0.5 + fine
         b = 107 + strata * 0.8 + broad * 0.45 + fine
       } else {
-        const hair = Math.sin((x * 0.13) + Math.sin(y * 0.02) * 1.4) * 11
+        const hair = Math.sin(x * 0.13 + Math.sin(y * 0.02) * 1.4) * 11
         const fleck = random() > 0.997 ? 26 : 0
         r = 155 + hair + fine * 0.65 + fleck
         g = 117 + hair * 0.75 + fine * 0.55 + fleck * 0.65
@@ -71,6 +73,37 @@ export function createNaturalTexture(kind: NaturalTextureKind): THREE.CanvasText
   return texture
 }
 
+// Registration is synchronous during scene creation. Resolve errors as data
+// until boot joins the requests so even an early 404 is handled in one place.
+const pending: Promise<string | null>[] = []
+export function localTexture(path: string): THREE.Texture {
+  const loader = new THREE.TextureLoader()
+  let texture!: THREE.Texture
+  pending.push(
+    new Promise((resolve) => {
+      texture = loader.load(
+        import.meta.env.BASE_URL + 'assets/' + path,
+        () => resolve(null),
+        undefined,
+        () => resolve(path),
+      )
+    }),
+  )
+  return texture
+}
+
+export async function waitForTerrain(progress: (completed: number) => void): Promise<void> {
+  let loaded = 0
+  const results = await Promise.all(
+    pending.map(async (request) => {
+      const missing = await request
+      progress(++loaded / pending.length)
+      return missing
+    }),
+  )
+  const missing = results.filter(Boolean)
+  if (missing.length) throw new Error('Could not load ' + missing.join(', '))
+}
 
 export type AlpinePbrTextures = {
   rockDiffuse: THREE.Texture
@@ -88,11 +121,8 @@ export function loadAlpinePbrTextures(): AlpinePbrTextures | null {
     alpinePbrTextures = null
     return null
   }
-  const loader = new THREE.TextureLoader()
   const load = (name: string, colorSpace: THREE.ColorSpace): THREE.Texture => {
-    const texture = loader.load(`${import.meta.env.BASE_URL}assets/textures/${name}`, undefined, undefined, error => {
-      console.error(`Could not load local terrain texture ${name}`, error)
-    })
+    const texture = localTexture('textures/' + name)
     texture.colorSpace = colorSpace
     texture.wrapS = THREE.RepeatWrapping
     texture.wrapT = THREE.RepeatWrapping

@@ -1,5 +1,7 @@
 # Wildlife 3D asset sourcing notes
 
+This is the original sourcing review. See [the current asset list](art-sourcing.md) for the alpine rebuild.
+
 **This review did not import or redistribute any third-party assets.** The current implementation uses code-authored Three.js geometry and procedural textures generated in-browser. This keeps the game self-contained and avoids unverified redistribution terms, but it is not photogrammetry or a substitute for production-grade rigged wildlife models.
 
 ## Sources checked

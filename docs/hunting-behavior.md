@@ -8,7 +8,7 @@ Brown bears are opportunistic omnivores, not pursuit specialists. A review of un
 
 For the takedown, source accounts describe bites to the head/neck or back of the neck, and forepaw strikes that can injure the spine; bears then feed at the carcass rather than collecting prey through incidental contact. [1] [3]
 
-The game therefore uses a readable, compressed loop: discover a track, approach quietly/upwind, trigger a flight response, stay close through a species-specific chase, then pounce only when prey is winded. A successful pounce plays a brief non-graphic forelimb/head-down capture reaction; a body collision or early/misaligned pounce does not catch. Encounter windows are tuned for playability, not presented as a literal biological simulation.
+In the game, follow a track and close the gap until the marker turns green. Press Hunt once. The bear turns toward the marked animal, drives forward, sweeps a forepaw and closes its jaw. The animal reacts briefly on contact. Walking through a healthy or tired animal awards no points. These compressed encounters are tuned for playability.
 
 ## Evidence and design choices by target
 
@@ -42,24 +42,30 @@ Coyotes are not a conventional bear-prey species. Recent grizzly-recovery modeli
 
 At Mikfik Creek, Alaska, researchers watched 49 brown-bear fishing events; 38 had usable capture times. Bears waited for and pursued sockeye in shallow riffles and also chased, dived and waded in pools. Mean time spent fishing to capture a small adult fish was about **3 minutes** at that site, with high variability; it is not a universal time. A separate McNeil River study tracked 105 chum salmon and documented heavy predation below a seasonal migration barrier. Katmai National Park explains that fishing success depends on concentrated runs and site/run timing: a temporary barrier can make salmon catchable, while dispersed fish in broad water are harder to catch. [12] [13] [14]
 
-**Game treatment:** salmon swim upstream in the river, then flee downstream when the bear comes close. The bear must wade, stalk to short range, face the fish and press Hunt at low speed. The instant strike compresses a multi-minute real event into a responsive game action; there is no biological claim that a bear normally catches every fish on one press. The procedural river has fish more continuously available than a real river; run abundance and seasonality are not yet simulated.
+Salmon swim upstream and dart downstream when startled. A quiet approach lets you get closer. Press Hunt from the bank or while wading to scoop the marked fish and lift it above the water. The game compresses a fishing encounter into a single action and keeps fish available throughout a run.
 
 ### Drifting wood
 
 Moving logs are the requested river-only hazard. Their movement follows the modeled downstream direction; collision sweeps between frames so the bear cannot pass through a log at speed. The minimap shows nearby logs. Wood collision is a **game hazard design**, not a sourced claim about a standard bear injury rate.
 
-## Encounter balance (game time, not wildlife data)
+## Encounter balance in game time
 
-Prey stamina begins at 100% and drains only during a close, directed chase: the bear must be moving, within the species pursuit radius and facing toward the animal. Exhaustion triggers at 20%; effective times below are therefore **80% of the configured full-drain duration**. If the bear stops pursuing, misses, or loses the chase, the animal recovers or flees again. The short tired window forces the player to align a committed pounce rather than touch-catch a healthy animal.
+The bear can attack fresh or tired animals at any speed. The green marker selects one animal within **5.8 m** on land or **4.2 m** for salmon. Nearby animals take priority, with a preference for those in the camera's direction. A clear path is required. The lock stays on that animal through the strike.
 
-- **Rabbit / hare:** up to **3.36 seconds** of continuous pursuit to exhaustion; **2.7 seconds** to pounce. The short flight and tight-range evasions make it easy to lose by oversteering.
-- **Fawn:** **4.16 seconds** to exhaustion and **4.4 seconds** to pounce; the shortest ungulate chase.
-- **Deer:** **6.72 seconds** to exhaustion and **4 seconds** to pounce; the player must keep a line on it.
-- **Elk:** **8.16 seconds** to exhaustion and **3.6 seconds** to pounce; faster, with a narrower finish window.
-- **Moose:** **9.76 seconds** to exhaustion and **3.7 seconds** to pounce; the long stamina challenge. Adult predation is exceptional in the cited ecology.
-- **Coyote:** **10.56 seconds** to exhaustion and **3 seconds** to pounce; the highest-alert, high-speed fictional competitor challenge.
+The attack checks the relative motion of both animals between simulation steps. A land strike can connect from 0.26 to 0.65 seconds after launch. A fishing strike can connect from 0.235 to 0.56 seconds. The cooldown is 0.86 seconds from launch. Each successful attack awards one catch.
 
-Salmon has a separate **2.55 m** strike radius and a **2.4 m/s** bear-speed limit; a slow wading strike replaces land-pounce mechanics. River logs flow at **1.8–2.8 m/s**, with five pooled visible logs and **22% health** damage on collision. Wading slows the bear and disables sprint-pouncing. On land the three original hazards remain poisonous forage, bear traps and trench falls; logs never damage the bear on dry ground.
+Sustained close pursuit drains prey stamina. At 20% the animal slows, giving players extra time to get within range. The amber bar tracks this fatigue.
+
+| Animal | Continuous chase until tired | Time at reduced speed |
+| --- | ---: | ---: |
+| Rabbit | 3.36 s | 2.7 s |
+| Fawn | 4.16 s | 4.4 s |
+| Deer | 6.72 s | 4.0 s |
+| Elk | 8.16 s | 3.6 s |
+| Moose | 9.76 s | 3.7 s |
+| Coyote | 10.56 s | 3.0 s |
+
+Five drifting logs move at **1.8–2.8 m/s** and cost **22% health** on contact in the water. Wading slows the bear and disables sprinting. On land, watch for poisonous food, bear traps and trenches.
 
 ## References
 

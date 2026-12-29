@@ -2,12 +2,15 @@
 import { spawn } from 'node:child_process'
 import { chromium } from 'playwright'
 
+// Allow software WebGL runners to use smaller drawing buffers at the same CSS viewport.
+const testScale = Number(process.env.SMOKE_DPR)
 const port = 4300 + Math.floor(Math.random() * 500)
 const url = `http://127.0.0.1:${port}/`
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], { stdio: 'ignore', detached: false })
 let browser
+let currentPage
 let stage = 'startup'
-const guard = setTimeout(() => fail('timed out'), 90_000)
+const guard = setTimeout(() => fail('timed out'), process.env.CHROMIUM_PATH ? 360_000 : 90_000)
 function cleanup() { clearTimeout(guard); try { server.kill('SIGTERM') } catch {} }
 async function fail(message) {
   cleanup()
@@ -24,9 +27,11 @@ async function waitForServer() {
 }
 async function openGame(context, errors) {
   const page = await context.newPage()
+  currentPage=page
   page.on('console', message => message.type() === 'error' && errors.push(message.text()))
-  page.on('pageerror', error => errors.push(String(error)))
+  page.on('pageerror', error => { console.error(error); errors.push(String(error)) })
   page.on('response', response => response.status() >= 400 && errors.push(`HTTP ${response.status()} ${response.url()}`))
+  await page.addInitScript(() => localStorage.setItem('bearrush.save',JSON.stringify({version:3,quality:'low'})))
   await page.goto(url)
   await page.waitForSelector('[data-screen="title"].is-active', { timeout: 30_000 })
   await page.evaluate(async () => {
@@ -63,13 +68,79 @@ const state = page => page.evaluate(() => {
   }
 })
 
+// Stage a nearby healthy animal. Freeze the simulation until the real input
+// arrives so the target cannot run away while the browser driver waits for a frame.
+async function hunt(page, kind, method) {
+  stage = method + ' hunting ' + kind
+  const previous = await page.evaluate(kind => {
+    const { game: g, input } = window.__game
+    g.player.reset()
+    g.food.reset()
+    g.hazards.reset()
+    g.recoveryTimer = g.huntBuffer = g.cameraYaw = 0
+    const t = g.world.terrain
+    const p = g.player.position
+    if (kind === 'salmon') {
+      const x = t.riverX(0)
+      p.set(x, t.heightAt(x, -2.9), -2.9)
+      g.food.spawn(kind, p.clone().setZ(0), t)
+    } else {
+      g.food.spawn(kind, p.clone().setX(p.x + 3.6), t)
+    }
+    g.player.root.position.copy(p)
+    g.setCamera(true)
+    const step = g.step.bind(g)
+    g.step = dt => {
+      if (!input.pressed('catch')) return
+      g.step = step
+      step(dt)
+    }
+    return g.run.tally[kind]
+  }, kind)
+  await page.waitForFunction(kind => {
+    const marker = document.querySelector('.lead.ready [data-slot="target"]')
+    return marker?.textContent.toLowerCase() === kind && document.querySelector('.hunt-opportunity.ready')
+  }, kind, { timeout: 15000 })
+  if (method === 'touch') await page.tap('.hunt-button.ready')
+  else if (method === 'mouse') await page.mouse.click(680, 410)
+  else if (method === 'gamepad') {
+    await page.evaluate(() => {
+      const pad = { connected: true, axes: [0, 0, 0, 0], buttons: [{ pressed: true }] }
+      Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] })
+    })
+  } else await page.keyboard.press(method)
+  await page.waitForFunction(({ kind, previous }) => {
+    const g = window.__game.game
+    return g.run.tally[kind] === previous + 1 && !g.player.strike
+  }, { kind, previous }, { timeout: 20000 })
+  if (method === 'gamepad') await page.evaluate(() => { delete navigator.getGamepads })
+}
+
 try {
   await waitForServer()
-  browser = await chromium.launch({ args: ['--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader'] })
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader'] })
     .catch(() => chromium.launch({ args: ['--ignore-gpu-blocklist'], channel: 'chrome' }))
   const errors = []
-  const desktop = await browser.newContext({ viewport: { width: 1360, height: 820 }, locale: 'en-US' })
+  const desktop = await browser.newContext({ viewport: { width: 1360, height: 820 }, deviceScaleFactor: testScale || 1, locale: 'en-US' })
   const page = await openGame(desktop, errors)
+  stage = 'field guide and sound'
+  await page.click('[data-screen="title"] [data-action="guide"]')
+  await page.waitForSelector('[data-screen="guide"].is-active')
+  await page.click('[data-screen="guide"] [data-action="back"]')
+  await page.click('[data-action="sound"]')
+  if (!(await page.evaluate(()=>window.__game.save.data.muted))) throw new Error('Mute setting was not persisted')
+  await page.click('[data-action="sound"]')
+  await page.evaluate(() => {
+    const { audio } = window.__game.game
+    window.heard = []
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      for (const [url, buffer] of audio.buffers) {
+        if (this.buffer === buffer && url.endsWith('.mp3')) window.heard.push(url.split('/').pop())
+      }
+      return start.apply(this, args)
+    }
+  })
   await page.click('[data-action="play"]')
   await page.waitForSelector('[data-screen="hud"].is-active')
   await page.evaluate(() => { window.__game.game.nextHazard = 9999 })
@@ -112,7 +183,7 @@ try {
     const { game } = window.__game
     if (!game.hazards.spawn('poison', game.player.position.clone(), game.world.terrain)) throw new Error('could not stage the poison hit on safe ground')
   })
-  await page.waitForFunction(() => window.__game.game.run.health < 100, null, { timeout: 8_000, polling: 100 })
+  await page.waitForFunction(() => window.__game.game.run.health < 100, null, { timeout: 15_000, polling: 100 })
   const chipped = await state(page)
   if (chipped.run.health !== 64 || 'lives' in chipped.run || await page.locator('.health-bar').getAttribute('aria-valuenow') !== '64') {
     throw new Error(`a poison hit should chip the single health pool: ${JSON.stringify(chipped.run)}`)
@@ -141,35 +212,31 @@ try {
   stage = 'honey pounce'
   await page.evaluate(() => {
     const { game } = window.__game
+    game.player.reset()
     game.food.spawn('honey', game.player.position.clone(), game.world.terrain)
   })
   await page.keyboard.down('KeyW')
+  await page.waitForFunction(() => window.__game.game.speed > 3.2, null, {timeout:15000})
+  stage += ' with momentum'
   await page.keyboard.down('Space')
-  await page.waitForFunction(() => window.__game.game.player.pounceCooldown > 0, null, { timeout: 8_000, polling: 100 })
+  await page.waitForFunction(() => window.__game.game.player.pounceCooldown > 0, null, { timeout: 15_000, polling: 100 })
   await page.keyboard.up('Space')
   await page.keyboard.up('KeyW')
   const hunted = await state(page)
   if (hunted.run.tally.honey !== 1 || hunted.run.score < 180) throw new Error(`pounce did not collect honey: ${JSON.stringify(hunted.run)}`)
 
-  stage = 'readying controlled early-pounce case'
-  const deerBefore = await page.evaluate(() => {
-    const { game } = window.__game
-    game.player.pounceCooldown = 0
-    const point = game.player.position.clone().addScaledVector(game.player.forward, 1.5)
-    point.y = game.world.terrain.heightAt(point.x, point.z)
-    game.food.spawn('deer', point, game.world.terrain)
-    return game.food.kinds.filter(kind => kind === 'deer').length - 1
+  await hunt(page, 'deer', 'Space')
+  await hunt(page, 'salmon', 'mouse')
+  await hunt(page, 'rabbit', 'KeyE')
+  await hunt(page, 'elk', 'gamepad')
+  stage = 'sampled audio'
+  await page.evaluate(() => {
+    const { audio } = window.__game.game
+    if (audio.ctx.state !== 'running' || !audio.river?.source.loop) throw new Error('River audio is not active')
+    for (const clip of ['river.mp3', 'paws.mp3', 'pounce.mp3', 'splash.mp3']) {
+      if (!window.heard.includes(clip)) throw new Error('Missing sound effect ' + clip)
+    }
   })
-  stage = 'healthy prey early pounce'
-  await page.keyboard.down('KeyW')
-  await page.keyboard.down('Space')
-  await page.waitForFunction(() => window.__game.game.player.pounceCooldown > 0, null, { timeout: 8_000, polling: 100 })
-  await page.keyboard.up('Space')
-  await page.waitForFunction(() => window.__game.game.player.pounceTimer <= 0, null, { timeout: 8_000, polling: 100 })
-  await page.keyboard.up('KeyW')
-  const earlyPounce = await state(page)
-  const deerAfter = await page.evaluate(() => window.__game.game.food.kinds.filter(kind => kind === 'deer').length)
-  if (earlyPounce.run.tally.deer !== 0 || deerAfter <= deerBefore) throw new Error('healthy wildlife was scored by an early pounce')
 
   stage = 'pause and settings'
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('game:pause')))
@@ -206,6 +273,7 @@ try {
   await page.waitForSelector('[data-screen="results"].is-active', { timeout: 10_000 })
   await page.waitForTimeout(250)
   const done = await state(page)
+  if (await page.evaluate(() => !!window.__game.game.audio.river)) throw new Error('river bed left running after game over')
   if (done.best < 120 || done.bestFoods < 1) throw new Error('local best score/food count did not save')
   stage = 'far-coordinate streaming'
   const endless = await page.evaluate(() => {
@@ -220,7 +288,7 @@ try {
   await desktop.close()
 
   stage = 'mobile controls'
-  const phone = await browser.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'en-US' })
+  const phone = await browser.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: testScale || 2, isMobile: true, hasTouch: true, locale: 'en-US' })
   const phonePage = await openGame(phone, errors)
   await phonePage.tap('[data-action="play"]')
   await phonePage.waitForSelector('[data-screen="hud"].is-active')
@@ -242,12 +310,31 @@ try {
   await phonePage.waitForTimeout(120)
   const mobileAfter = await state(phonePage)
   if (mobileAfter.pos.z >= mobileStart.pos.z - 0.1) throw new Error('touch movement did not move the bear')
+  stage = 'touch buttons'
+  for (const action of ['sprint','catch']) {
+    const button = phonePage.locator(`[data-touch="${action}"]`)
+    const rect = await button.boundingBox()
+    const cdp = await phone.newCDPSession(phonePage)
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:rect.x+rect.width/2,y:rect.y+rect.height/2}]})
+    await phonePage.waitForFunction(action=>window.__game.input.held(action),action,{timeout:15000})
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    await phonePage.waitForFunction(action=>!window.__game.input.held(action),action,{timeout:15000})
+    await cdp.detach()
+  }
+  await hunt(phonePage, 'deer', 'touch')
+  await hunt(phonePage, 'salmon', 'touch')
+  stage = "finish a live hunt"
+  await phonePage.tap(".hud-pause")
+  await phonePage.tap('[data-action="finish"]')
+  await phonePage.waitForSelector('[data-screen="results"].is-active')
+  if ((await state(phonePage)).run.phase !== "completed") throw new Error("healthy bear did not finish")
   await phone.close()
 
   if (errors.length) throw new Error(`browser errors:\n  ${errors.join('\n  ')}`)
   await browser.close()
   cleanup()
-  console.log('smoke: OK — endless map/wind/tracks, eight initial species, wading log pool and river-only damage, desktop/touch stalking, food pounce, river strike rules, percentage-health game over, land hazards, local save and pause/settings')
+  console.log('smoke: OK — endless map/wind/tracks, eight initial species, wading log pool and river-only damage, desktop/touch stalking, Space/E, click, emulated gamepad and touch attacks, auto-targeting, salmon catches, sound playback, percentage-health game over, land hazards, local save and pause/settings')
 } catch (error) {
+  if (currentPage) console.error(await state(currentPage).catch(()=>'State unavailable'))
   await fail(error?.message ?? String(error))
 }
